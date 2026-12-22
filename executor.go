@@ -1,6 +1,7 @@
 package surrealdb
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -43,6 +44,69 @@ func execTxQuery(db *gorm.DB, d *Dialector, sql string, params map[string]interf
 	return res, wrapError("query", sql, err)
 }
 
+var (
+	timeType    = reflect.TypeOf(time.Time{})
+	scannerType = reflect.TypeOf((*sql.Scanner)(nil)).Elem()
+)
+
+// isPluckElem reports whether a Pluck/Scan destination slice holds single
+// values (string, number, bool, time.Time, pointers to those, or an
+// sql.Scanner such as sql.NullTime) rather than rows.
+func isPluckElem(t reflect.Type) bool {
+	if reflect.PointerTo(t).Implements(scannerType) {
+		return true
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	k := t.Kind()
+	return k == reflect.String || k == reflect.Bool ||
+		(k >= reflect.Int && k <= reflect.Float64) || t == timeType
+}
+
+// pluckValue converts one result value into an element of type t.
+func pluckValue(t reflect.Type, v interface{}) (reflect.Value, bool) {
+	vb, err := json.Marshal(v)
+	if err != nil {
+		return reflect.Value{}, false
+	}
+	elem := reflect.New(t)
+	if err := json.Unmarshal(vb, elem.Interface()); err == nil {
+		return elem.Elem(), true
+	}
+	if sc, ok := elem.Interface().(sql.Scanner); ok {
+		// Scanners get database/sql driver values only, as with any SQL driver.
+		var tv time.Time
+		if json.Unmarshal(vb, &tv) == nil {
+			v = tv
+		}
+		if dv, ok := asDriverValue(v); ok && sc.Scan(dv) == nil {
+			return elem.Elem(), true
+		}
+	}
+	return reflect.Value{}, false
+}
+
+// asDriverValue narrows v to a database/sql driver.Value type
+// (nil, int64, float64, bool, []byte, string, time.Time).
+func asDriverValue(v interface{}) (interface{}, bool) {
+	switch x := v.(type) {
+	case nil, int64, float64, bool, []byte, string, time.Time:
+		return x, true
+	case int:
+		return int64(x), true
+	case int32:
+		return int64(x), true
+	case uint64:
+		return int64(x), true
+	case uint32:
+		return int64(x), true
+	case float32:
+		return float64(x), true
+	}
+	return nil, false
+}
+
 func executeSQL(db *gorm.DB) {
 	dialector := db.Dialector.(*Dialector)
 	sql := db.Statement.SQL.String()
@@ -74,13 +138,16 @@ func executeSQL(db *gorm.DB) {
 	// Replace SQL value lists `IN ($p1,$p2)` with SurrealQL arrays.
 	sql = rewriteInLists(sql)
 
-	// Rewrite count queries
-	if strings.Contains(sql, "SELECT count(*)") || strings.Contains(sql, "SELECT count(1)") {
-		sql = strings.ReplaceAll(sql, "count(*)", "count()")
-		sql = strings.ReplaceAll(sql, "count(1)", "count()")
+	// SQL aggregates → SurrealQL (count(*) → count(), sum → math::sum, …).
+	isCount := isAggregateSelect(sql)
+	sql = rewriteAggregates(sql)
 
-		if !strings.Contains(strings.ToUpper(sql), "GROUP ALL") {
-			sql = sql + " GROUP ALL"
+	// Rewrite count queries
+	if isCount {
+		// An aggregate without GROUP BY needs GROUP ALL, placed before
+		// ORDER BY / LIMIT / START / FETCH.
+		if !hasTopLevelGroup(sql) {
+			sql = insertGroupAll(sql)
 		}
 
 		// Edge table association count rewrite
@@ -171,10 +238,7 @@ func executeSQL(db *gorm.DB) {
 	sql = strings.ReplaceAll(sql, " OFFSET ", " START ")
 
 	// Remove table prefixes
-	if actualTable != "" {
-		sql = strings.ReplaceAll(sql, fmt.Sprintf("`%s`.", actualTable), "")
-		sql = strings.ReplaceAll(sql, fmt.Sprintf("%s.", actualTable), "")
-	}
+	sql = stripTablePrefix(sql, actualTable)
 
 	// Translate DELETE FROM → DELETE (SurrealQL has no FROM in DELETE).
 	if len(sql) > 12 && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sql)), "DELETE FROM ") {
@@ -184,16 +248,12 @@ func executeSQL(db *gorm.DB) {
 		}
 	}
 
-	// Remove soft-delete IS NULL check
-	sql = strings.ReplaceAll(sql, " AND (`deleted_at` IS NULL)", "")
+	// `col` IS NULL also matches NONE (never-set field) — this is what makes
+	// the soft-delete filter `deleted_at` IS NULL work, for every statement.
+	sql = widenNullChecks(sql)
 
-	// SurrealDB soft delete syntax fix
-	if strings.HasPrefix(strings.TrimSpace(sql), "UPDATE") {
-		sql = strings.ReplaceAll(sql, "`deleted_at` IS NULL", "(`deleted_at` IS NULL OR `deleted_at` IS NONE)")
-		if actualTable != "" {
-			sql = strings.ReplaceAll(sql, fmt.Sprintf("`%s`.`deleted_at` IS NULL", actualTable), fmt.Sprintf("(`%s`.`deleted_at` IS NULL OR `%s`.`deleted_at` IS NONE)", actualTable, actualTable))
-		}
-	}
+	// SQL prefix NOT → SurrealQL `!(…)`.
+	sql = rewriteNot(sql)
 
 	vars := db.Statement.Vars
 	params := make(map[string]interface{})
@@ -214,6 +274,9 @@ func executeSQL(db *gorm.DB) {
 		}
 		params[fmt.Sprintf("p%d", i+1)] = TypesM.ToSDKValue(v)
 	}
+
+	// SQL LIKE → string::matches with a regex parameter (needs the params).
+	sql = rewriteLike(sql, params)
 
 	// Inline LIMIT and START params
 	inlineRegex := regexp.MustCompile(`(LIMIT|START)\s+\$p(\d+)`)
@@ -295,13 +358,7 @@ func executeSQL(db *gorm.DB) {
 			// SurrealDB results are maps ([]map[string]interface{}).
 			// Extract the first — and only — value from each map row.
 			if destVal.Kind() == reflect.Slice || destVal.Kind() == reflect.Array {
-				elemKind := destVal.Type().Elem().Kind()
-				isScalar := elemKind == reflect.String ||
-					(elemKind >= reflect.Int && elemKind <= reflect.Int64) ||
-					(elemKind >= reflect.Uint && elemKind <= reflect.Uint64) ||
-					(elemKind >= reflect.Float32 && elemKind <= reflect.Float64) ||
-					elemKind == reflect.Bool
-				if isScalar {
+				if isPluckElem(destVal.Type().Elem()) {
 					resVal := reflect.ValueOf(res.Result)
 					if resVal.IsValid() && (resVal.Kind() == reflect.Slice || resVal.Kind() == reflect.Array) && resVal.Len() > 0 {
 						if _, isMap := resVal.Index(0).Interface().(map[string]interface{}); isMap {
@@ -309,12 +366,8 @@ func executeSQL(db *gorm.DB) {
 							for i := 0; i < resVal.Len(); i++ {
 								if m, ok := resVal.Index(i).Interface().(map[string]interface{}); ok {
 									for _, v := range m { // first (only) key
-										vb, err := json.Marshal(v)
-										if err == nil {
-											newElem := reflect.New(destVal.Type().Elem())
-											if err := json.Unmarshal(vb, newElem.Interface()); err == nil {
-												newSlice = reflect.Append(newSlice, newElem.Elem())
-											}
+										if elem, ok := pluckValue(destVal.Type().Elem(), v); ok {
+											newSlice = reflect.Append(newSlice, elem)
 										}
 										break
 									}
@@ -347,7 +400,10 @@ func executeSQL(db *gorm.DB) {
 			if err == nil {
 				_ = json.Unmarshal(bytes, db.Statement.Dest)
 
-				if db.Statement.Schema != nil && destVal.Kind() == reflect.Struct {
+				// Only when the destination is the model itself: a smaller
+				// struct (Scan/Pluck into a DTO) has different field indexes.
+				if db.Statement.Schema != nil && destVal.Kind() == reflect.Struct &&
+					db.Statement.ReflectValue.IsValid() && db.Statement.ReflectValue.Type() == db.Statement.Schema.ModelType {
 					var resultMap map[string]interface{}
 					if err := json.Unmarshal(bytes, &resultMap); err == nil {
 						for _, field := range db.Statement.Schema.Fields {

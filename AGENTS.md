@@ -366,6 +366,7 @@ m.SetTableSchemaFull("users")
 | `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
 | `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()` |
+| `sql_rewrite.go` / `in_lists.go` | Text-level SQL → SurrealQL rewrites applied to every statement (`NOT` → `!(…)`, `LIKE` → `string::matches`, aggregates, `GROUP ALL`, `IS NULL` also NONE, `IN (…)` lists/subqueries); `rewriteSQLText` is the statement-independent set |
 | `batch.go` | `CreateMany()` for native SurrealDB batch INSERT |
 | `callback_create.go` | GORM CREATE callback with CBOR serialization |
 | `callback_delete.go` | GORM DELETE callback (conditional WHERE for global deletes) |
