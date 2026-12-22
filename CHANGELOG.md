@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateCallback`, `RegisterCallbacks` (called automatically by `gorm.Open`),
   `SurrealTx` (the transaction `ConnPool`; use `db.Transaction` / `Transaction`)
   and `DriverResult` (returned only as `sql.Result`).
+- **`Relate` takes `*gorm.DB` and typed record ids.** Was
+  `Relate(ctx, d *Dialector, in, relation, out string, data ...map[string]interface{})`;
+  now `Relate(db *gorm.DB, from *types.RecordID, edge string, to *types.RecordID, data map[string]any)`
+  (`data` may be nil). The context comes from `db.WithContext(ctx)`, and called with
+  the tx inside `db.Transaction(...)` the edge is created in that transaction.
+
+### Added
+
+- `MigratorOf(db)` returns the driver's `Migrator` with all SurrealDB helpers
+  (DefineEvent, AlterField, DefineBucket, analyzers, ...), replacing
+  `surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}`.
+- `DialectorOf(db)` returns the `*Dialector` behind a `*gorm.DB`, replacing
+  `db.Dialector.(*surrealdb.Dialector)`. Both panic with a clear message if `db`
+  was not opened with this driver.
 
 ### Changed
 

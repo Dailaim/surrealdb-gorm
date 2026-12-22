@@ -106,6 +106,11 @@ representations.
 
 ## Schema Migration (Migrator)
 
+Get the driver's migrator (with DefineEvent, AlterField, DefineBucket, analyzers, ...)
+with `surrealdb.MigratorOf(db)`; it panics if `db` was not opened with this driver.
+For the raw `*Dialector` (ExplainQuery, SDK `Conn`) use `surrealdb.DialectorOf(db)`.
+Every public entry point takes `*gorm.DB`; the context comes from `db.WithContext(ctx)`.
+
 ### Table Creation
 
 - Tables are created with `DEFINE TABLE ... SCHEMALESS` by default
@@ -308,7 +313,7 @@ m.SetTableSchemaFull("users")
 
 | File | Purpose |
 |------|---------|
-| `surrealdb.go` | Dialector registration, `Open()`, `New(Config)`, `Relate()` |
+| `surrealdb.go` | Dialector registration, `Open()`, `New(Config)`, `Relate()`, `MigratorOf()`, `DialectorOf()` |
 | `connection.go` | `dialConn` — auto-reconnecting WebSocket (rews) |
 | `dialector.go` | `Dialector` struct, `Initialize` (v3 ns/db create), `DataTypeOf`, `ExplainQuery`, `Migrator()` |
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |

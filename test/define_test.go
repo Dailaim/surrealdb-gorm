@@ -11,7 +11,7 @@ import (
 // SEQUENCE (SurrealDB v3+) plus the generic Define escape hatch.
 func TestDefineStatements(t *testing.T) {
 	db := setupDB(t)
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// PARAM
 	require.NoError(t, m.DefineParam("endpointBase", `"https://example.com"`))

@@ -9,6 +9,7 @@ import (
 
 	surrealdb "github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type TimedEvent struct {
@@ -57,8 +58,9 @@ func TestRelateDataWithTime(t *testing.T) {
 	t.Cleanup(func() { db.Exec("REMOVE TABLE IF EXISTS nv_person; REMOVE TABLE IF EXISTS nv_knows;") })
 	require.NoError(t, db.Exec("DEFINE TABLE nv_person SCHEMALESS; DEFINE TABLE nv_knows SCHEMALESS; CREATE nv_person:a; CREATE nv_person:b;").Error)
 
-	d := db.Dialector.(*surrealdb.Dialector)
-	_, err := surrealdb.Relate(context.Background(), d, "nv_person:a", "nv_knows", "nv_person:b",
+	a, _ := types.ParseRecordID("nv_person:a")
+	b, _ := types.ParseRecordID("nv_person:b")
+	_, err := surrealdb.Relate(db.WithContext(context.Background()), a, "nv_knows", b,
 		map[string]any{"since": time.Now(), "tags": []any{time.Now(), "x"}})
 	require.NoError(t, err)
 

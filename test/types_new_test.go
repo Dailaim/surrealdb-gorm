@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	driver "github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/dailaim/surrealdb-gorm/v2/types"
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
@@ -14,7 +15,7 @@ import (
 func TestUUIDType(t *testing.T) {
 	db := setupDB(t)
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// Insert via SurrealDB
 	res, err := surrealdb.Query[[]map[string]interface{}](ctx, conn,
@@ -61,7 +62,7 @@ func TestUUIDType(t *testing.T) {
 func TestDecimalType(t *testing.T) {
 	db := setupDB(t)
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// Insert via SurrealDB
 	res, err := surrealdb.Query[[]map[string]interface{}](ctx, conn,
@@ -107,7 +108,7 @@ func TestDecimalType(t *testing.T) {
 func TestDateTimeType(t *testing.T) {
 	db := setupDB(t)
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// Insert via SurrealDB
 	res, err := surrealdb.Query[[]map[string]interface{}](ctx, conn,
@@ -154,7 +155,7 @@ func TestDateTimeType(t *testing.T) {
 func TestRegexType(t *testing.T) {
 	db := setupDB(t)
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// Regex se representa como string con delimitadores en SurrealDB.
 	// Insertamos un string con formato de regex para probar Scan.
