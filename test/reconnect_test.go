@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"github.com/stretchr/testify/require"
 )
 

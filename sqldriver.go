@@ -11,7 +11,7 @@ import (
 
 	"github.com/surrealdb/surrealdb.go/v2"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // ============================================================================

@@ -8,7 +8,7 @@ import (
 	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // FileInfo is a file listing/metadata entry returned by ListFiles / FileHead.

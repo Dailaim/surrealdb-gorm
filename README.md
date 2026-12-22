@@ -1,19 +1,19 @@
 # surrealdb-gorm
 
 [![CI](https://github.com/Dailaim/surrealdb-gorm/actions/workflows/ci.yml/badge.svg)](https://github.com/Dailaim/surrealdb-gorm/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/dailaim/surrealdb-gorm.svg)](https://pkg.go.dev/github.com/dailaim/surrealdb-gorm)
+[![Go Reference](https://pkg.go.dev/badge/github.com/dailaim/surrealdb-gorm/v2.svg)](https://pkg.go.dev/github.com/dailaim/surrealdb-gorm/v2)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapping GORM's relational model onto SurrealDB's document-graph hybrid database using native SurrealQL.
 
-> **Status**: v1.4.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK). The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
+> **Status**: v2.0.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK). The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
 
 ---
 
 ## Installation
 
 ```bash
-go get github.com/dailaim/surrealdb-gorm@v1.4.0
+go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0
 ```
 
 **Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x, WebSocket endpoint. SDK: `surrealdb.go/v2` v2.0.1.
@@ -24,8 +24,8 @@ go get github.com/dailaim/surrealdb-gorm@v1.4.0
 
 ```go
 import (
-    surrealdb "github.com/dailaim/surrealdb-gorm"
-    "github.com/dailaim/surrealdb-gorm/models"
+    surrealdb "github.com/dailaim/surrealdb-gorm/v2"
+    "github.com/dailaim/surrealdb-gorm/v2/models"
     "gorm.io/gorm"
 )
 
@@ -135,7 +135,7 @@ The `types` package provides SurrealDB-native Go types that serialize correctly 
 Also available: `types.Duration`, `types.Bytes`, `types.Regex`, and the geometry family (`GeometryLine`, `GeometryPolygon`, …).
 
 ```go
-import "github.com/dailaim/surrealdb-gorm/types"
+import "github.com/dailaim/surrealdb-gorm/v2/types"
 
 id, err := types.ParseRecordID("users:abc")
 ```

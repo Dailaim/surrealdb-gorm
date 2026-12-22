@@ -9,7 +9,8 @@ This is a **GORM v2 driver for SurrealDB**. It maps GORM's relational model
 onto SurrealDB's document-graph hybrid database, leveraging native SurrealQL
 features rather than emulating them in Go.
 
-- **Package**: `github.com/dailaim/surrealdb-gorm`
+- **Package**: `github.com/dailaim/surrealdb-gorm/v2` (v2 module; v1.x stays at
+  `github.com/dailaim/surrealdb-gorm` for SurrealDB < 3.3)
 - **Package name**: `surrealdb` (Go convention, no underscores)
 - **SDK**: `github.com/surrealdb/surrealdb.go/v2` v2.0.1 (CBOR wire protocol)
 - **Server**: SurrealDB v3.3+ and v4.x (the SDK v2 range; v1 could not write

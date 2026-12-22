@@ -1,4 +1,4 @@
-module github.com/dailaim/surrealdb-gorm
+module github.com/dailaim/surrealdb-gorm/v2
 
 go 1.25.5
 

@@ -7,7 +7,7 @@ import (
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // TestSurrealNumberTypes verifica que SurrealDB maneja correctamente

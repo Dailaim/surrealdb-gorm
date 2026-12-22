@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	surrealdb "github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
+	surrealdb "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 )
 
 type TimedEvent struct {

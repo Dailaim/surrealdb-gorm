@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type PricedItem struct {

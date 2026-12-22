@@ -11,7 +11,7 @@ import (
 	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type DriverResult struct {

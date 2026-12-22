@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 	gormSchema "gorm.io/gorm/schema"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // ============================================================================

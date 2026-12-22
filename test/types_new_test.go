@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 )

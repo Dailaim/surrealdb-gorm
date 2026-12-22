@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // normalizeWS collapses runs of whitespace to a single space and trims, so

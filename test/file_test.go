@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	surrealdb "github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	surrealdb "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 	"github.com/stretchr/testify/require"
 )
 

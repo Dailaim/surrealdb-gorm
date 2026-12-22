@@ -5,7 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - Unreleased
+
+### Breaking
+
+- **Module path is now `github.com/dailaim/surrealdb-gorm/v2`.** Update imports:
+  `go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0` and replace
+  `github.com/dailaim/surrealdb-gorm` with `github.com/dailaim/surrealdb-gorm/v2`
+  (subpackages too: `/v2/models`, `/v2/types`, ...).
+- **Supported SurrealDB servers are now v3.3+ and v4.x.** v3.1/v3.2 and v2.x are
+  no longer supported (the range of `surrealdb.go/v2`).
+- `class:MTREE` indexes now fail in `AutoMigrate` (removed in SurrealDB v3).
+- `class:FULLTEXT` indexes are created as `FULLTEXT ANALYZER <name> BM25`.
 
 ### Changed
 
@@ -39,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CBOR tag 0 (a datetime as text) is not accepted`.
 - **`types.File` read back empty with SDK v2.** The SDK decodes tag 55 into
   `models.File`; `File.Scan`/`UnmarshalJSON` now accept it.
+
+## [1.5.1] - Unreleased
+
+### Fixed
 
 - **`types.Decimal` was sent as a string.** On `SCHEMAFULL` tables the `decimal`
   field rejected it (`Expected none | decimal but found '1.5'`), and in queries

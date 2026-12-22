@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	localModels "github.com/dailaim/surrealdb-gorm/models"
+	localModels "github.com/dailaim/surrealdb-gorm/v2/models"
 	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/migrator"

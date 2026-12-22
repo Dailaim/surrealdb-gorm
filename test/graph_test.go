@@ -6,7 +6,7 @@ import (
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"gorm.io/gorm"
 )
 

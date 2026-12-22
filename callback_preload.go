@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/dailaim/surrealdb-gorm/clauses"
+	"github.com/dailaim/surrealdb-gorm/v2/clauses"
 )
 
 // handlePreloadAsFetch converts Preloads to FETCH or graph-traversal SELECT expressions.
