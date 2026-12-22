@@ -671,6 +671,7 @@ llms.txt            Compact usage guide for AI coding assistants
 - **Single connection (no pool)**: requests are serialized over one mutex-guarded WebSocket. Correct and concurrency-safe (transactions are UUID-tagged), but not a throughput pool.
 - **Preload cardinality**: SurrealDB `FETCH` returns only the first related record for 1:N edges. Use raw `SELECT ... FETCH` for bulk graph traversal.
 - **Interactive transactions** require SurrealDB v3+ (WebSocket only).
+- **`PrepareStmt`** is accepted but caches nothing (SurrealDB has no prepared statements). `db.DB()` returns a `*sql.DB` whose `Close` closes the connection; its pool settings open no extra connections.
 - **Reconnection** recovers transient drops (server stays up, token valid); a full server restart that wipes state / regenerates signing keys is not recoverable.
 - **`set<T>`** is not auto-coerced from arrays on write. The **`file`** type (via `types.File`) is stable on 4.x; 3.x needs `--allow-experimental files`.
 - **No implicit order**: without `ORDER BY`, SurrealDB returns rows in no particular order, so `Find`/`Take` with `Limit` return an arbitrary subset. Use `Order(...)`; `First`/`Last` order by id.

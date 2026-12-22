@@ -30,6 +30,19 @@ type Dialector struct {
 	ReconnectInterval time.Duration
 	sqlDB             *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
 	edgeTables        sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
+	openTxs           sync.Map // set of *surrealdb.Transaction begun by BeginTx and not yet finished
+}
+
+// cancelOpenTxs rolls back every interactive transaction still open on the
+// connection (called before the connection is closed).
+func (dialector *Dialector) cancelOpenTxs(ctx context.Context) {
+	dialector.openTxs.Range(func(k, _ any) bool {
+		if tx, ok := k.(*surrealdb.Transaction); ok && !tx.IsClosed() {
+			_ = tx.Cancel(ctx)
+		}
+		dialector.openTxs.Delete(k)
+		return true
+	})
 }
 
 // RegisterEdgeTable marks a table name as a SurrealDB graph edge table.
@@ -391,8 +404,12 @@ func (dialector *Dialector) QuoteTo(writer clause.Writer, str string) {
 	writer.WriteByte('`')
 }
 
+// Explain renders sql with its $pN placeholders replaced by vars as SurrealQL
+// literals (strings quoted and escaped, times as d'...', record ids as
+// table:id, nil as NULL, ...). GORM uses it for db.ToSQL and the SQL logger;
+// the result is for reading, the driver always sends parameters separately.
 func (dialector *Dialector) Explain(sql string, vars ...interface{}) string {
-	return sql
+	return explainSQL(sql, vars...)
 }
 
 // ExplainQuery analyzes a SurrealQL query and returns its execution plan.
@@ -421,9 +438,26 @@ type ExplainResult struct {
 	Reasons string `json:"reasons,omitempty"`
 }
 
-// ConnPool stub implementations (real ones live in driver.go)
+// GetDBConn implements gorm.GetDBConnector, so gorm's db.DB() returns the
+// driver's *sql.DB (see sqldriver.go): sqlDB.Close() closes the SurrealDB
+// connection, sqlDB.Ping() checks it, and Stats/pool settings work (they only
+// bound the database/sql layer; all statements share one WebSocket connection).
+func (dialector *Dialector) GetDBConn() (*sql.DB, error) {
+	if dialector.sqlDB == nil {
+		return nil, gorm.ErrInvalidDB
+	}
+	return dialector.sqlDB, nil
+}
+
+// PrepareContext prepares query on the driver's *sql.DB. SurrealDB has no
+// server-side prepared statements: the statement keeps the query text and
+// runs it on each execution. It backs gorm's PrepareStmt mode, which the
+// driver accepts but does not need (see unwrapPreparedStmt).
 func (dialector *Dialector) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
-	return nil, errors.New("method PrepareContext not implemented")
+	if dialector.sqlDB == nil {
+		return nil, errors.New("surrealdb: connection not initialized")
+	}
+	return dialector.sqlDB.PrepareContext(ctx, query)
 }
 
 // QueryContext returns real *sql.Rows by delegating to the internal *sql.DB,
@@ -456,9 +490,5 @@ func (dialector *Dialector) BeginTx(ctx context.Context, opts *sql.TxOptions) (g
 	if err != nil {
 		return nil, fmt.Errorf("surrealdb BeginTx: %w", err)
 	}
-	return &surrealTx{
-		dialector: dialector,
-		ctx:       ctx,
-		sdkTx:     sdkTx,
-	}, nil
+	return newSurrealTx(dialector, ctx, sdkTx), nil
 }
