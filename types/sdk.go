@@ -1,13 +1,17 @@
 package types
 
 import (
+	"reflect"
+	"strings"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/fxamacker/cbor/v2"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
-// ToSDKValue converts driver-specific custom types into their SurrealDB SDK 1.4
-// counterparts so that CBOR serialization works correctly.
+// ToSDKValue converts driver-specific custom types into their SurrealDB SDK
+// counterparts so that CBOR serialization works correctly. Maps and slices are
+// converted element by element (see toSDKComposite).
 // Pointers are returned because the SDK's MarshalCBOR methods have pointer receivers.
 func ToSDKValue(v interface{}) interface{} {
 	switch val := v.(type) {
@@ -225,13 +229,75 @@ func ToSDKValue(v interface{}) interface{} {
 		}
 		return val.String()
 	case File:
-		// File implements MarshalCBOR (tag 55), which surrealcbor honors.
-		return val
+		// The SDK's own models.File is encoded as CBOR tag 55 [bucket, key].
+		return models.File{Bucket: val.Bucket, Key: normalizeFileKey(val.Key)}
 	case *File:
 		if val == nil {
 			return nil
 		}
-		return *val
+		return models.File{Bucket: val.Bucket, Key: normalizeFileKey(val.Key)}
+	case time.Duration:
+		// SDK v2 would send a SurrealDB duration, but the migrator types
+		// time.Duration fields as `int` (nanoseconds), as SDK v1 sent them.
+		// Keep that so existing schemas and data stay valid; use types.Duration
+		// for a native duration field.
+		return int64(val)
+	case *time.Duration:
+		if val == nil {
+			return nil
+		}
+		return int64(*val)
+	case []byte, string, bool, nil:
+		return v
+	}
+	return toSDKComposite(v)
+}
+
+var cborMarshalerType = reflect.TypeOf((*cbor.Marshaler)(nil)).Elem()
+
+// toSDKComposite applies ToSDKValue to every element of a map or slice, so
+// driver types nested in parameters (a map passed to MERGE, the data map of
+// Relate, a slice bound to IN) are converted too, not only top-level values.
+//
+// Values that encode themselves are left untouched: types implementing
+// cbor.Marshaler and the SDK's own models (e.g. models.GeometryLine is a slice,
+// and turning it into []any would drop its CBOR tag).
+func toSDKComposite(v interface{}) interface{} {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return v
+	}
+	t := rv.Type()
+	if t.Implements(cborMarshalerType) || reflect.PointerTo(t).Implements(cborMarshalerType) {
+		return v
+	}
+	if strings.HasPrefix(t.PkgPath(), "github.com/surrealdb/surrealdb.go") {
+		return v
+	}
+
+	switch t.Kind() {
+	case reflect.Map:
+		if t.Key().Kind() != reflect.String || rv.IsNil() {
+			return v
+		}
+		out := make(map[string]interface{}, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[iter.Key().String()] = ToSDKValue(iter.Value().Interface())
+		}
+		return out
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return v // bytes
+		}
+		if t.Kind() == reflect.Slice && rv.IsNil() {
+			return v
+		}
+		out := make([]interface{}, rv.Len())
+		for i := range out {
+			out[i] = ToSDKValue(rv.Index(i).Interface())
+		}
+		return out
 	}
 	return v
 }

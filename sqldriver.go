@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go"
+	"github.com/surrealdb/surrealdb.go/v2"
 
 	TypesM "github.com/dailaim/surrealdb-gorm/types"
 )

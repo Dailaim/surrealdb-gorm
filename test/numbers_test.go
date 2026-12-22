@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	surrealdb "github.com/surrealdb/surrealdb.go"
+	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
 	"github.com/dailaim/surrealdb-gorm/types"
 )

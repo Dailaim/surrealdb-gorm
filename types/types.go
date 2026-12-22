@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
 // Duration wraps time.Duration to marshal as SurrealDB duration string (e.g. "1h30m")

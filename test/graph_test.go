@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	surrealdb "github.com/surrealdb/surrealdb.go"
+	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
 	"github.com/dailaim/surrealdb-gorm/models"
 	"gorm.io/gorm"

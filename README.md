@@ -6,7 +6,7 @@
 
 A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapping GORM's relational model onto SurrealDB's document-graph hybrid database using native SurrealQL.
 
-> **Status**: v1.4.0 — stable API. SurrealDB **v3+ recommended** (interactive transactions, `ALTER FIELD`, `DROP CHANGEFEED`, vector `<|k,EF|>` search require it); works on v2 without those features. The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
+> **Status**: v1.4.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK). The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
 
 ---
 
@@ -16,7 +16,7 @@ A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapp
 go get github.com/dailaim/surrealdb-gorm@v1.4.0
 ```
 
-**Requirements**: Go 1.25+, SurrealDB v3+ (v2 works with reduced features), WebSocket endpoint. SDK: `surrealdb.go` v1.5.0.
+**Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x, WebSocket endpoint. SDK: `surrealdb.go/v2` v2.0.1.
 
 ---
 
@@ -265,7 +265,7 @@ db.AutoMigrate(&Article{})
 
 ## Vector Search (Embeddings)
 
-Define an `HNSW` (or `MTREE`) index on an embedding field via the index tag, then run kNN/ANN queries:
+Define an `HNSW` index on an embedding field via the index tag, then run kNN/ANN queries (`MTREE` was removed in SurrealDB v3 and is rejected by the migrator):
 
 ```go
 type Doc struct {
@@ -435,11 +435,11 @@ Some integration tests are **gated** behind env vars because they need special s
 | Env var | Test | Requirement |
 |---|---|---|
 | `SURREALDB_RECONNECT_TEST=1` | `TestReconnectAfterDrop` | Restart/pause the server mid-run |
-| `SURREALDB_FILES_TEST=1` | `TestFileType` | Server started with `--allow-experimental files` |
+| `SURREALDB_FILES_TEST=1` | `TestFileType`, `TestFileContentIO` | SurrealDB 4.x, or 3.x started with `--allow-experimental files` |
 
 ```bash
-# Example: file type tests against an experimental-files server
-podman run -d -p 8001:8000 surrealdb/surrealdb:nightly start --user root --pass root --allow-experimental files
+# Example: file tests (files are stable in 4.x; on 3.x add --allow-experimental files)
+podman run -d -p 8001:8000 surrealdb/surrealdb:v4.0.2 start --user root --pass root
 SURREALDB_FILES_TEST=1 SURREALDB_DSN="ws://localhost:8001/rpc?namespace=test&database=test&username=root&password=root" \
   go test ./test/ -run TestFileType
 ```
