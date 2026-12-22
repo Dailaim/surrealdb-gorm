@@ -142,7 +142,9 @@ Every public entry point takes `*gorm.DB`; the context comes from `db.WithContex
 - `option<datatype>` is used for nullable fields (documented SurrealDB syntax)
 - `datatype` (not wrapped) for non-null fields
 - `READONLY` is controlled by the `gorm:"readonly"` struct tag, NOT hardcoded on `created_at`/`id`
-- `DEFAULT` is generated from GORM's `default` tag
+- `DEFAULT` is generated from GORM's `default` tag by `defaultExpr` (`migrator_info.go`):
+  numbers unquoted, strings quoted once, `now()`/`CURRENT_TIMESTAMP` → `time::now()`
+- SQL `type:` tags (`varchar(n)`, `bigint`, `timestamp`, ...) map to SurrealDB types (`datatype.go`)
 - `REFERENCE ON DELETE UNSET` for optional `record<T>`
 - `REFERENCE ON DELETE REJECT` for `NotNull` `record<T>`
 
@@ -152,6 +154,8 @@ Every public entry point takes `*gorm.DB`; the context comes from `db.WithContex
 - FULLTEXT: `DEFINE INDEX ... FULLTEXT ANALYZER <name> BM25` (the v2 form
   `SEARCH ANALYZER` is a parse error on v3/v4)
 - Fulltext analyzer name can be passed via `gorm:"index:,class:FULLTEXT,option:analyzer:myAnalyzer"`
+- Every index is sent `CONCURRENTLY`: on SurrealDB 4.0 a blocking `DEFINE INDEX` waits for
+  all open transactions on the server (see `execIndex`)
 
 ### Smart Migration
 
@@ -368,7 +372,8 @@ m.SetTableSchemaFull("users")
 | `callback_update.go` | GORM UPDATE callback |
 | `callback_query.go` / `callback_raw.go` / `callback_row.go` | SELECT / raw / Row(s) callbacks |
 | `callback_preload.go` / `callback_edge.go` | Preload-as-FETCH, edge association callbacks |
-| `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (incl. HNSW vector; MTREE returns an error), `HasColumn`/`HasIndex`/`RenameColumn` |
+| `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (CONCURRENTLY; HNSW vector; MTREE returns an error), GORM Migrator methods (`DropTable`, `GetTables`, `ColumnTypes`, columns, indexes) |
+| `migrator_info.go` / `datatype.go` | DEFAULT tag → SurrealQL, parsing `INFO FOR TABLE` definitions; SQL type names → SurrealDB types |
 | `define.go` | `DefineParam`/`Function`/`Sequence`/`User` + generic `Define`/`Remove` |
 | `alter.go` | `AlterTable`, `AlterField`, `DropField`, `RenameField` (recreate+copy), `RenameTableTo`, changefeed |
 | `analyzer.go` | `DefineAnalyzer`, pre-built analyzer helpers |

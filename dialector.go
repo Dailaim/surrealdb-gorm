@@ -150,10 +150,16 @@ func (dialector *Dialector) Migrator(db *gorm.DB) gorm.Migrator {
 	}
 }
 
+// DataTypeOf returns the SurrealDB type for a field. A `type:` tag wins: a
+// SurrealDB type (gorm:"type:record<person>") is used as is and an SQL type
+// name (varchar(50), bigint, timestamp, ...) is mapped to its SurrealDB
+// equivalent; an unknown name falls back to the Go type.
 func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 	// 1. Explicit gorm tag overrides everything: gorm:"type:record<person>"
 	if customType, ok := field.TagSettings["TYPE"]; ok && customType != "" {
-		return customType
+		if t, ok := surrealTypeOf(customType); ok {
+			return t
+		}
 	}
 
 	switch field.DataType {
@@ -221,8 +227,15 @@ func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 
 	// If the field has a custom GormDataType (e.g. geometry(point), decimal, etc.)
 	// field.DataType will hold that string value.
+	// SQL type names (from a GormDataType or a `type:` tag) are mapped; an
+	// unknown name that came from the tag falls through to the Go kind.
 	if field.DataType != "" {
-		return string(field.DataType)
+		if t, ok := surrealTypeOf(string(field.DataType)); ok {
+			return t
+		}
+		if tag := field.TagSettings["TYPE"]; tag == "" || !strings.EqualFold(tag, string(field.DataType)) {
+			return string(field.DataType)
+		}
 	}
 
 	// Fallback for slices / arrays without a custom GormDataType.
@@ -250,6 +263,18 @@ func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 			return "array<record>"
 		}
 		return "array"
+	}
+	switch kind {
+	case reflect.Bool:
+		return "bool"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "int"
+	case reflect.Float32, reflect.Float64:
+		return "float"
+	}
+	if ft == reflect.TypeOf(time.Time{}) {
+		return "datetime"
 	}
 	if kind == reflect.Map || kind == reflect.Struct {
 		return "object"
