@@ -155,8 +155,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transactions are now cancelled when their context ends, when they are
   garbage collected, and by `db.DB().Close()`.
 - **`Update`/`Delete` without conditions updated or deleted the whole table.**
-  They now fail with `gorm.ErrMissingWhereClause`, as in GORM, unless the model
-  has a primary key value or `Session{AllowGlobalUpdate: true}` is used.
+  `Update`/`Updates`/`UpdateColumn(s)`/`Save`/`Delete` (soft and hard) now fail
+  with `gorm.ErrMissingWhereClause`, as in GORM, and send nothing, unless they
+  have a condition, the value (or model) has a primary key value, or
+  `Session{AllowGlobalUpdate: true}` is used.
 - **`DryRun` Create built no SQL, and `db.ToSQL`/`Dialector.Explain` left
   `$pN` placeholders.** DryRun Create now fills `Statement.SQL`/`Vars`
   (`INSERT INTO ... VALUES ...`), and `Explain` renders the values as SurrealQL
@@ -238,11 +240,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     are applied and written back; an explicit `CreatedAt` and a
     `gorm.Config.NowFunc`/`Session{NowFunc}` are used for timestamps.
   - A preset record id (`ID: types.NewRecordID("users", "john-doe")`) now
-    creates that record (it silently stored nothing); creating it again fails
-    as a duplicate. `clause.OnConflict{DoNothing: true}` ignores existing
-    records and `OnConflict{UpdateAll: true}` / `DoUpdates` upsert them.
+    creates that record (it sent an `UPDATE` of a record that does not exist
+    and stored nothing); creating it again fails as a duplicate.
   - An empty slice returns `gorm.ErrEmptySlice` and a nil element
     `gorm.ErrInvalidData` (they panicked or succeeded).
+- **Primary keys that are not a `RecordID` are now the record id.** A model
+  with `Code string \`gorm:"primaryKey"\`` is stored at `table:⟨code⟩`, an
+  integer key at `table:N`, a composite key at the array id `table:[a, b]`
+  (the key columns are still written as fields, so `Where("code = ?")` works).
+  Before, such records got random ids: OnConflict/`Save` upserts inserted
+  duplicates, updates keyed by them sent `UPDATE t SET ... WHERE ` with
+  nothing after it, and `db.Delete(&v)` deleted **every row of the table**.
+  Records written by v1 under random ids are not found by key-based
+  `Save`/`Update`/`Delete`; re-key them (or query them by field) when upgrading.
+- **`Delete` of a value or a slice deleted the whole table** unless the model
+  embedded `models.BaseModel`; `db.Delete(&[]T{a, b})` deleted every row and
+  `db.Where(cond).Delete(&v)` ignored `cond`. Deletes now address the records
+  by id together with the conditions, report the exact `RowsAffected`, and
+  soft deletes skip records that are already deleted.
+- **Upserts.** `Clauses(clause.OnConflict{...}).Create(...)` was ignored. It
+  is now `INSERT INTO t $data` with `IGNORE` for `DoNothing` and
+  `ON DUPLICATE KEY UPDATE` for `UpdateAll`/`DoUpdates` (`excluded.col` →
+  `$input.col`, `gorm.Expr` values with arguments bound as parameters),
+  conflicts being on the record id; the rows get the same values as a plain
+  `Create` (Valuers, serializers, embedded structs, defaults, Select/Omit). `Save` of a value whose
+  record does not exist yet creates it (GORM retries such a `Save` as an
+  `UpdateAll` upsert), and `Save` of a slice refreshes `UpdatedAt`.
+- **`Preload(clause.Associations)` was a parse error** (`FETCH ~~~as~~~`). The
+  placeholder is now expanded to the model's relationships, also when nested
+  (`Preload("Orders." + clause.Associations)`).
+- **`Update`s skipped neither soft-deleted records nor `DryRun`.** Updates of a
+  `types.DeletedAt` model now leave soft-deleted records alone unless
+  `Unscoped`, and `DryRun` updates/deletes build the statement without running
+  it. Updates of a value with a primary key go straight to its record
+  (`UPDATE $id SET ...`).
+- **`db.Model(...).Row()/Rows()` sent SQL, not SurrealQL**: table-qualified
+  columns (struct conditions), `<>`, `OFFSET` and `count(*)` failed. They now
+  build the same SELECT as `Find`.
 
 ## [1.5.1] - Unreleased
 

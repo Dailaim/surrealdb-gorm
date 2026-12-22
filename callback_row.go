@@ -1,6 +1,8 @@
 package surrealdb
 
 import (
+	"strings"
+
 	"gorm.io/gorm"
 )
 
@@ -30,6 +32,12 @@ func rowCallback(db *gorm.DB) {
 		// Same SELECT as a query (soft delete, Select/Omit, GROUP BY/HAVING);
 		// the database/sql bridge applies the SurrealQL text rewrites.
 		buildRowQuerySQL(db)
+		// SurrealQL has no `<>` (GORM's Not/Neq); values are bound, so the
+		// operator is the only place it can appear.
+		if built := db.Statement.SQL.String(); strings.Contains(built, "<>") {
+			db.Statement.SQL.Reset()
+			db.Statement.SQL.WriteString(strings.ReplaceAll(built, "<>", "!="))
+		}
 	}
 	if db.DryRun || db.Error != nil {
 		return

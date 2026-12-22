@@ -1,12 +1,8 @@
 package surrealdb
 
 import (
-	"reflect"
-
 	"gorm.io/gorm"
 	"gorm.io/gorm/callbacks"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
 )
 
 // registerCallbacks registers SurrealDB-specific GORM callbacks. It is called
@@ -28,16 +24,14 @@ func registerCallbacks(db *gorm.DB) {
 	// Model (not Dest) so that BeforeUpdate's callMethod can find the struct.
 	db.Callback().Update().Register("gorm:setup_reflect_value", callbacks.SetupUpdateReflectValue)
 	db.Callback().Update().After("gorm:setup_reflect_value").Register("gorm:before_update", callbacks.BeforeUpdate)
-	db.Callback().Update().After("gorm:before_update").Register("surreal:check_missing_where", checkMissingWhere)
-	db.Callback().Update().After("surreal:check_missing_where").Replace("gorm:update", updateCallback)
+	db.Callback().Update().After("gorm:before_update").Replace("gorm:update", updateCallback)
 	db.Callback().Update().After("gorm:update").Register("gorm:after_update", callbacks.AfterUpdate)
 
 	// ── Delete ──────────────────────────────────────────────────────────────
 	db.Callback().Delete().Register("gorm:before_delete", callbacks.BeforeDelete)
 	db.Callback().Delete().After("gorm:before_delete").Register("surreal:edge_assoc_delete", edgeAssocDeleteCallback)
 	db.Callback().Delete().After("surreal:edge_assoc_delete").Register("surreal:edge_assoc_replace", edgeAssocReplaceCallback)
-	db.Callback().Delete().After("surreal:edge_assoc_replace").Register("surreal:check_missing_where", checkMissingWhere)
-	db.Callback().Delete().After("surreal:check_missing_where").Register("gorm:delete", deleteCallback)
+	db.Callback().Delete().After("surreal:edge_assoc_replace").Register("gorm:delete", deleteCallback)
 	db.Callback().Delete().After("gorm:delete").Register("gorm:after_delete", callbacks.AfterDelete)
 
 	// ── Row (used internally by GORM for association counts, etc.) ───────────
@@ -105,110 +99,4 @@ func rewrapPreparedStmt(db *gorm.DB) {
 	if v, ok := db.Statement.Settings.LoadAndDelete(preparedConnPoolKey); ok {
 		db.Statement.ConnPool = v.(gorm.ConnPool)
 	}
-}
-
-// checkMissingWhere returns gorm.ErrMissingWhereClause for an Update or Delete
-// that would touch every record of the table: no WHERE conditions and no
-// primary key value on the model (or, for updates, in the map of values).
-// Session{AllowGlobalUpdate: true} allows such statements, as in GORM.
-func checkMissingWhere(db *gorm.DB) {
-	if db.Error != nil || db.AllowGlobalUpdate || db.Statement.SQL.Len() > 0 {
-		return
-	}
-	if !validUpdateDest(db.Statement) {
-		return // the update callback reports gorm.ErrInvalidData, as in GORM
-	}
-	if hasWhereExprs(db.Statement) || hasPrimaryKeyValue(db.Statement) {
-		return
-	}
-	db.AddError(gorm.ErrMissingWhereClause)
-}
-
-// validUpdateDest reports whether stmt.Dest holds values GORM can update with
-// (a struct or a map[string]interface{}). Delete statements always qualify.
-func validUpdateDest(stmt *gorm.Statement) bool {
-	switch stmt.Dest.(type) {
-	case nil, map[string]interface{}, *map[string]interface{}, []map[string]interface{}, *[]map[string]interface{}:
-		return true
-	}
-	rv := reflect.ValueOf(stmt.Dest)
-	for rv.Kind() == reflect.Pointer && !rv.IsNil() {
-		rv = rv.Elem()
-	}
-	return rv.Kind() != reflect.Map
-}
-
-// hasWhereExprs reports whether the statement has WHERE conditions of its own
-// (the soft-delete condition does not count).
-func hasWhereExprs(stmt *gorm.Statement) bool {
-	c, ok := stmt.Clauses["WHERE"]
-	if !ok {
-		return false
-	}
-	w, ok := c.Expression.(clause.Where)
-	if !ok {
-		return true
-	}
-	if _, softDelete := stmt.Clauses["soft_delete_enabled"]; softDelete {
-		return len(w.Exprs) > 1
-	}
-	return len(w.Exprs) > 0
-}
-
-// hasPrimaryKeyValue reports whether the statement targets specific records
-// through a primary key value: on the model (a struct, or any element of a
-// slice) or, for updates, as a key of the map of values.
-func hasPrimaryKeyValue(stmt *gorm.Statement) bool {
-	sch := stmt.Schema
-	if sch == nil || len(sch.PrimaryFields) == 0 {
-		return false
-	}
-	rv := stmt.ReflectValue
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			break
-		}
-		rv = rv.Elem()
-	}
-	switch rv.Kind() {
-	case reflect.Struct:
-		if structHasPrimaryKey(stmt, sch, rv) {
-			return true
-		}
-	case reflect.Slice, reflect.Array:
-		for i := 0; i < rv.Len(); i++ {
-			elem := reflect.Indirect(rv.Index(i))
-			if elem.Kind() == reflect.Struct && structHasPrimaryKey(stmt, sch, elem) {
-				return true
-			}
-		}
-	}
-
-	var values map[string]interface{}
-	switch d := stmt.Dest.(type) {
-	case map[string]interface{}:
-		values = d
-	case *map[string]interface{}:
-		if d != nil {
-			values = *d
-		}
-	}
-	for k, v := range values {
-		if f := sch.LookUpField(k); f != nil && f.PrimaryKey && v != nil && !reflect.ValueOf(v).IsZero() {
-			return true
-		}
-	}
-	return false
-}
-
-func structHasPrimaryKey(stmt *gorm.Statement, sch *schema.Schema, rv reflect.Value) bool {
-	if rv.Type() != sch.ModelType {
-		return true // not the schema's struct: cannot tell, do not block
-	}
-	for _, f := range sch.PrimaryFields {
-		if _, isZero := f.ValueOf(stmt.Context, rv); !isZero {
-			return true
-		}
-	}
-	return false
 }

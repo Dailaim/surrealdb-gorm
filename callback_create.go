@@ -292,8 +292,10 @@ func createCallback(db *gorm.DB) {
 // callbacks.ConvertToCreateValues decide the columns and values, so Create
 // follows GORM semantics: Select/Omit, NowFunc for autoCreateTime and
 // autoUpdateTime, `default:` tag values, zero values written, maps and slices
-// of maps as values, ErrEmptySlice / ErrInvalidData. The rows are then sent
-// with CREATE (one record) or INSERT (several records, or ON CONFLICT).
+// of maps as values, ErrEmptySlice / ErrInvalidData. A row whose primary key
+// is set is stored at the record id it maps to (record_key.go). The rows are
+// then sent with CREATE (one record), INSERT (several records) or, for keyed
+// slices and ON CONFLICT, the SurrealQL INSERT built by insertSQL (upsert.go).
 func createRecords(db *gorm.DB, d *Dialector) {
 	stmt := db.Statement
 	isMap := false
@@ -381,25 +383,73 @@ func createRecords(db *gorm.DB, d *Dialector) {
 	}
 
 	multi := stmt.ReflectValue.Kind() == reflect.Slice || stmt.ReflectValue.Kind() == reflect.Array
+
+	// The struct value behind each row (none for maps).
+	var elems []reflect.Value
+	if !isMap {
+		if multi {
+			for i := 0; i < stmt.ReflectValue.Len() && i < len(rows); i++ {
+				elems = append(elems, stmt.ReflectValue.Index(i))
+			}
+		} else {
+			elems = []reflect.Value{stmt.ReflectValue}
+		}
+	}
+
+	// Record ids known up front (record_key.go): a RecordID primary key is
+	// the record id itself, any other non-zero primary key maps to table:key
+	// (its column is still written as a field). Rows without one get a
+	// server-generated id.
+	recordIDPK := stmt.Schema == nil || hasRecordIDPrimaryKey(stmt.Schema)
+	ids := make([]*sdkModels.RecordID, len(rows))
+	keyed := false
+	for i, row := range rows {
+		var id *sdkModels.RecordID
+		if i < len(elems) {
+			id = primaryKeyRecordID(stmt.Context, stmt.Schema, stmt.Table, elems[i])
+		}
+		if id == nil {
+			id = recordIDOf(row[pkName])
+		}
+		if id == nil {
+			continue
+		}
+		ids[i], keyed = id, true
+		if recordIDPK {
+			delete(row, pkName)
+		}
+		delete(row, "id")
+	}
+
 	onConflict, hasConflict := createOnConflict(stmt)
 
-	var (
-		records []interface{}
-		aligned = true // records[i] belongs to rows[i]
-	)
+	var records []interface{}
 	switch {
-	case hasConflict:
-		res, err := execTxQuery(db, d, insertSQL(stmt.Table, onConflict), map[string]interface{}{
-			"data": rows,
-		})
+	case hasConflict || (multi && keyed):
+		for i, id := range ids {
+			if id != nil {
+				rows[i]["id"] = id
+			}
+		}
+		params := map[string]interface{}{"data": rows}
+		query, err := insertSQL(stmt.Schema, stmt.Table, onConflict, hasConflict, params)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+		res, err := execTxQuery(db, d, query, params)
 		if err != nil {
 			db.AddError(err)
 			return
 		}
 		if res != nil && len(*res) > 0 {
-			records = asRecordList((*res)[0].Result)
+			r := (*res)[0]
+			if r.Status != "OK" {
+				db.AddError(newStatusError("insert", query, r.Status, r.Result))
+				return
+			}
+			records = asRecordList(r.Result)
 		}
-		aligned = len(records) == len(rows)
 		db.RowsAffected = int64(len(records))
 	case multi:
 		var created *[]interface{}
@@ -422,10 +472,9 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		row := rows[0]
 		var created *interface{}
 		var err error
-		if rid := recordIDOf(row[pkName]); rid != nil {
-			// A preset record id: CREATE that exact record (fails if it exists,
+		if rid := ids[0]; rid != nil {
+			// A known record id: CREATE that exact record (fails if it exists,
 			// like an INSERT with a duplicate primary key).
-			delete(row, pkName)
 			if txConn, ok := txFromStatement(db); ok {
 				created, err = surrealdb.Create[interface{}](stmt.Context, txConn.SDKTx(), *rid, row)
 			} else {
@@ -449,17 +498,35 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		db.RowsAffected = 1
 	}
 
-	// Write server-assigned values (id, schema defaults, computed fields) back
-	// into the struct(s). Map values are left untouched.
-	if isMap || stmt.Schema == nil || !aligned {
+	// Write server-assigned values (id, schema defaults, computed fields, values
+	// kept on conflict) back into the struct(s). Map values are left untouched.
+	// Records are matched by record id, or by position when every row came
+	// back (INSERT IGNORE returns only the rows it inserted).
+	if isMap || stmt.Schema == nil {
 		return
 	}
-	if multi {
-		for i := 0; i < len(records) && i < stmt.ReflectValue.Len(); i++ {
-			writeBackRecord(stmt, stmt.ReflectValue.Index(i), records[i])
+	byID := make(map[string]interface{}, len(records))
+	for _, r := range records {
+		if m, ok := r.(map[string]interface{}); ok {
+			if rid := extractRecordID(m["id"]); rid != nil {
+				byID[rid.String()] = r
+			}
 		}
-	} else if len(records) > 0 {
-		writeBackRecord(stmt, stmt.ReflectValue, records[0])
+	}
+	aligned := len(records) == len(rows)
+	for i, e := range elems {
+		var rec interface{}
+		if ids[i] != nil {
+			rec = byID[ids[i].String()]
+		}
+		if rec == nil && aligned {
+			rec = records[i]
+		}
+		if rec != nil {
+			// A mapped primary key is already in the value; the stored `id`
+			// is the record id, not the key.
+			writeBackRecord(stmt, e, rec, ids[i] != nil && !recordIDPK)
+		}
 	}
 }
 
@@ -531,59 +598,6 @@ func recordIDOf(v interface{}) *sdkModels.RecordID {
 	return nil
 }
 
-// createOnConflict returns the statement's ON CONFLICT clause when it asks for
-// anything (DoNothing or updates). ConvertToCreateValues has already expanded
-// UpdateAll into DoUpdates.
-func createOnConflict(stmt *gorm.Statement) (clause.OnConflict, bool) {
-	c, ok := stmt.Clauses["ON CONFLICT"]
-	if !ok {
-		return clause.OnConflict{}, false
-	}
-	oc, ok := c.Expression.(clause.OnConflict)
-	if !ok || (!oc.DoNothing && len(oc.DoUpdates) == 0) {
-		return clause.OnConflict{}, false
-	}
-	return oc, true
-}
-
-// insertSQL builds `INSERT [IGNORE] INTO table $data [ON DUPLICATE KEY UPDATE ...]`
-// for a create with an ON CONFLICT clause. Upserted columns take the new value
-// through $input; literal assignments are inlined as SurrealQL values.
-func insertSQL(table string, oc clause.OnConflict) string {
-	var b strings.Builder
-	b.WriteString("INSERT ")
-	if oc.DoNothing || len(oc.DoUpdates) == 0 {
-		b.WriteString("IGNORE ")
-	}
-	b.WriteString("INTO ")
-	b.WriteString(quoteIdent(table))
-	b.WriteString(" $data")
-	if !oc.DoNothing && len(oc.DoUpdates) > 0 {
-		sets := make([]string, 0, len(oc.DoUpdates))
-		for _, a := range oc.DoUpdates {
-			name := quoteIdent(a.Column.Name)
-			switch val := a.Value.(type) {
-			case clause.Column:
-				sets = append(sets, fmt.Sprintf("%s = $input.%s", name, quoteIdent(val.Name)))
-			case time.Time:
-				sets = append(sets, fmt.Sprintf("%s = d'%s'", name, val.UTC().Format(time.RFC3339Nano)))
-			default:
-				if bs, err := json.Marshal(val); err == nil {
-					sets = append(sets, fmt.Sprintf("%s = %s", name, bs))
-				}
-			}
-		}
-		b.WriteString(" ON DUPLICATE KEY UPDATE ")
-		b.WriteString(strings.Join(sets, ", "))
-	}
-	return b.String()
-}
-
-// quoteIdent quotes a table or field name for SurrealQL.
-func quoteIdent(name string) string {
-	return "`" + strings.ReplaceAll(name, "`", "\\`") + "`"
-}
-
 // asRecordList normalizes an SDK result (one record or a list) to a list.
 func asRecordList(v interface{}) []interface{} {
 	val := reflect.ValueOf(v)
@@ -609,8 +623,9 @@ func asRecordList(v interface{}) []interface{} {
 // writeBackRecord copies the fields of a created record into the struct rv,
 // field by field through the schema, so embedded structs (with or without a
 // prefix, by value or by pointer) are handled. Serializer fields keep their Go
-// value: what is stored is their serialized form.
-func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{}) {
+// value: what is stored is their serialized form. With skipKey, the primary
+// key fields and the `id` field are left as they are.
+func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{}, skipKey bool) {
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return
@@ -630,6 +645,9 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{})
 	}
 	for _, field := range stmt.Schema.Fields {
 		if field.DBName == "" || field.Serializer != nil {
+			continue
+		}
+		if skipKey && (field.PrimaryKey || field.DBName == "id") {
 			continue
 		}
 		raw, ok := m[field.DBName]
