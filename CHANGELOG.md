@@ -123,6 +123,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CBOR tag 0 (a datetime as text) is not accepted`.
 - **`types.File` read back empty with SDK v2.** The SDK decodes tag 55 into
   `models.File`; `File.Scan`/`UnmarshalJSON` now accept it.
+- **Soft-deleted rows leaked through `Or()`.** The soft-delete filter was
+  appended without grouping the user's conditions, so `Where(a).Or(b)` read
+  `a OR b AND deleted_at …` and a lone `Or(b)` read `deleted_at … OR b`: queries
+  returned soft-deleted rows, and `Where(a).Or(b).Delete` re-stamped already
+  deleted rows. Find/First/Count/Pluck/Row and the WHERE-based soft delete now
+  use GORM's own soft-delete clause (`(a OR b) AND deleted_at IS NULL`), and
+  every `` `col` IS NULL `` / `IS NOT NULL` also matches / excludes NONE.
+- **`Not()` sent `NOT a = b`**, a parse error. SQL prefix `NOT` is translated to
+  `!(…)` in every statement (built or written in `Where`/`Raw`).
+- **`Group()`**: `Group().Count()` (sent `GROUP BY x GROUP ALL`), `Count()` with
+  `Limit`/`Offset` (`LIMIT 1 GROUP ALL`), `Having()` (SurrealQL has none: the
+  grouped SELECT becomes a subquery filtered by the HAVING conditions; an
+  aggregate there resolves to its alias in `Select`), group fields missing from
+  the projection, and `Row()`/`Rows()`/`Scan()` of grouped or aggregate
+  SELECTs. SQL aggregates are translated: `count(*)` → `count()`,
+  `sum`/`avg`/`min`/`max` → `math::sum`/`math::mean`/`math::min`/`math::max`,
+  `COUNT(DISTINCT x)` → `array::len(array::distinct(array::group(x)))`, and an
+  aggregate-only SELECT gets `GROUP ALL`. `min`/`max` are numeric
+  (`math::`); for datetimes write `time::min`/`time::max` yourself.
+- **`Select()`/`Omit()` were ignored on queries** (always `SELECT *`); a
+  smaller destination struct or `QueryFields` now selects its columns, and
+  `Distinct(cols)` / `Distinct().Pluck` become `GROUP BY cols` (SurrealQL has no
+  `DISTINCT`). `Pluck` also fills `[]time.Time`, `[]*time.Time` and
+  `sql.Scanner` slices such as `[]sql.NullTime`.
+- **`First(&v)` / `Find(&v)` ignored the primary key already set on `v`**; as in
+  GORM, it is now a condition (reuse a fresh variable to query another row).
+- **`Raw(sql).Find/Scan` appended a generated SELECT to the raw SQL**, and
+  DryRun / `ToSQL` queries were executed against the database.
+- **`Table("`user`")` / `Table("users AS u")` overrides were ignored** in
+  generated SELECTs.
+- **SQL `LIKE` in `Where`/`Raw` strings** is translated: `x LIKE p` →
+  `string::matches(x, <regex>)`, `NOT LIKE` → `!string::matches(…)`. The
+  pattern (a `?` argument or a string literal) becomes an anchored regex:
+  `%` → `.*`, `_` → `.`, a backslash escapes the next character, everything
+  else is literal. `LIKE` is case-sensitive (standard SQL / PostgreSQL);
+  `ILIKE` is case-insensitive.
+- **`x IN (SELECT col FROM …)` subqueries matched nothing** (a SurrealQL SELECT
+  returns objects); single-field subqueries become `SELECT VALUE col`.
 
 ## [1.5.1] - Unreleased
 

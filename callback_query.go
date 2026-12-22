@@ -2,6 +2,7 @@ package surrealdb
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -73,56 +74,400 @@ func queryCallback(db *gorm.DB) {
 		return
 	}
 
-	// Manual Soft Delete check
-	if db.Statement.Schema != nil && db.Statement.Schema.LookUpField("DeletedAt") != nil && !db.Statement.Unscoped {
-		db.Statement.AddClause(clause.Where{
-			Exprs: []clause.Expression{
-				clause.Expr{SQL: "`deleted_at` IS NULL OR `deleted_at` IS NONE"},
-			},
-		})
-	}
-
-	// Ensure default clauses for SELECT if missing
-	if len(db.Statement.BuildClauses) == 0 {
-		db.Statement.BuildClauses = []string{"SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "LIMIT", "FOR", "INFO", "FETCH"}
-	}
-	if _, ok := db.Statement.Clauses["SELECT"]; !ok {
-		selectSQL := "*"
-		if gs, ok := db.Statement.Clauses["GRAPH_SELECT"]; ok {
-			if gsExpr, ok := gs.Expression.(clauses.GraphSelect); ok {
-				for _, f := range gsExpr.Fields {
-					selectSQL += ", " + f
-				}
-			}
-		}
-		db.Statement.AddClause(clause.Select{Expression: clause.Expr{SQL: selectSQL}})
-	} else if gs, ok := db.Statement.Clauses["GRAPH_SELECT"]; ok {
-		if gsExpr, ok := gs.Expression.(clauses.GraphSelect); ok && len(gsExpr.Fields) > 0 {
-			extra := strings.Join(gsExpr.Fields, ", ")
-			selClause := db.Statement.Clauses["SELECT"]
-			if expr, ok := selClause.Expression.(clause.Select); ok {
-				if sqlExpr, ok := expr.Expression.(clause.Expr); ok {
-					expr.Expression = clause.Expr{SQL: sqlExpr.SQL + ", " + extra}
-				} else {
-					expr.Expression = clause.Expr{SQL: "*, " + extra}
-				}
-				selClause.Expression = expr
-				db.Statement.Clauses["SELECT"] = selClause
-			}
+	// db.Raw(sql).Find/Scan has already filled Statement.SQL: run it as is
+	// instead of appending a generated SELECT to it.
+	if db.Statement.SQL.Len() == 0 {
+		buildQuerySQL(db)
+		if db.Error != nil {
+			return
 		}
 	}
-	if _, ok := db.Statement.Clauses["FROM"]; !ok && db.Statement.Table != "" {
-		db.Statement.AddClause(clause.From{Tables: []clause.Table{{Name: db.Statement.Table}}})
-	}
 
-	db.Statement.Build(db.Statement.BuildClauses...)
-	if db.Error != nil {
+	// DryRun only builds the statement (db.ToSQL, Session{DryRun: true}).
+	if db.DryRun {
 		return
 	}
 
 	optimizeFindByID(db)
 	optimizeFindByIDList(db)
 	executeSQL(db)
+}
+
+// buildRowQuerySQL builds the SELECT for db.Row()/db.Rows() (rowCallback):
+// the same statement as a query, with the table qualifier dropped from column
+// references because the database/sql bridge does not know the table.
+func buildRowQuerySQL(db *gorm.DB) {
+	buildQuerySQL(db)
+	if sql := db.Statement.SQL.String(); db.Statement.Table != "" {
+		db.Statement.SQL.Reset()
+		db.Statement.SQL.WriteString(stripTablePrefix(sql, db.Statement.Table))
+	}
+}
+
+// queryBuildClauses is the clause order of a generated SELECT. SurrealQL puts
+// GROUP before ORDER/LIMIT/START and FETCH last.
+var queryBuildClauses = []string{"SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "LIMIT", "FOR", "INFO", "FETCH"}
+
+// buildQuerySQL builds the SELECT for a GORM query into Statement.SQL. It
+// mirrors gorm/callbacks.BuildQuerySQL (soft-delete clause, primary key of the
+// destination struct, Select/Omit projection, smaller-struct fields), minus SQL
+// joins, plus the SurrealQL-specific parts: graph-traversal fields from
+// Preload, DISTINCT as GROUP BY, and HAVING as an outer WHERE.
+func buildQuerySQL(db *gorm.DB) {
+	stmt := db.Statement
+	if len(stmt.BuildClauses) == 0 {
+		stmt.BuildClauses = queryBuildClauses
+	}
+
+	addSoftDeleteQueryClause(stmt)
+
+	// First(&user) with user.ID set queries that record (GORM semantics).
+	if stmt.Schema != nil && stmt.ReflectValue.Kind() == reflect.Struct && stmt.ReflectValue.Type() == stmt.Schema.ModelType {
+		var conds []clause.Expression
+		for _, pf := range stmt.Schema.PrimaryFields {
+			if v, isZero := pf.ValueOf(stmt.Context, stmt.ReflectValue); !isZero {
+				conds = append(conds, clause.Eq{Column: clause.Column{Table: stmt.Table, Name: pf.DBName}, Value: v})
+			}
+		}
+		if len(conds) > 0 {
+			stmt.AddClause(clause.Where{Exprs: conds})
+		}
+	}
+
+	sel := clause.Select{Distinct: stmt.Distinct}
+	if c, ok := stmt.Clauses["SELECT"]; ok {
+		// clause.Select.MergeClause stores either the Select itself or, when
+		// it has an Expression (Count's count(*)), just that expression.
+		switch e := c.Expression.(type) {
+		case clause.Select:
+			sel = e
+		case nil:
+		default:
+			sel = clause.Select{Expression: e}
+		}
+	}
+	if sel.Expression == nil && len(sel.Columns) == 0 {
+		sel.Columns = projectionColumns(db)
+	}
+	if gs, ok := stmt.Clauses["GRAPH_SELECT"]; ok {
+		if g, ok := gs.Expression.(clauses.GraphSelect); ok {
+			sel = appendRawFields(sel, g.Fields)
+		}
+	}
+
+	groupBy, hasGroup := stmt.Clauses["GROUP BY"]
+	group, _ := groupBy.Expression.(clause.GroupBy)
+
+	// SurrealQL has no DISTINCT: SELECT DISTINCT a, b ≡ SELECT a, b GROUP BY a, b.
+	// A DISTINCT over whole records is a no-op (every record is unique by id).
+	if sel.Distinct {
+		sel.Distinct = false
+		if !hasGroup && len(sel.Columns) > 0 && sel.Expression == nil && plainColumns(sel.Columns) {
+			group = clause.GroupBy{Columns: sel.Columns}
+			hasGroup = true
+		}
+	}
+
+	// count(*) with GROUP BY yields one row per group; SurrealQL requires the
+	// group idioms in the projection. (COUNT(DISTINCT(col)) is translated in
+	// executeSQL, see rewriteAggregates.)
+	if e, ok := sel.Expression.(clause.Expr); ok {
+		lower := strings.ToLower(strings.TrimSpace(e.SQL))
+		switch {
+		case strings.HasPrefix(lower, "count(") && !strings.Contains(lower, "distinct") && hasGroup && len(group.Columns) > 0:
+			sql := e.SQL
+			vars := append([]interface{}{}, e.Vars...)
+			for _, col := range group.Columns {
+				sql += ", ?"
+				vars = append(vars, col)
+			}
+			sel.Expression = clause.Expr{SQL: sql, Vars: vars}
+		}
+	}
+
+	if hasGroup {
+		sel = ensureGroupIdioms(sel, group)
+	}
+
+	var having []clause.Expression
+	if hasGroup && len(group.Having) > 0 {
+		having, sel = havingAsFilter(group.Having, sel)
+		group.Having = nil
+	}
+	if hasGroup {
+		stmt.Clauses["GROUP BY"] = clause.Clause{Name: "GROUP BY", Expression: group}
+	}
+	stmt.AddClause(sel)
+
+	// An empty From renders the current table, which honours Table("`user`")
+	// / Table("users AS u") overrides (Statement.TableExpr).
+	if _, ok := stmt.Clauses["FROM"]; !ok && (stmt.Table != "" || stmt.TableExpr != nil) {
+		stmt.AddClause(clause.From{})
+	}
+
+	if len(having) == 0 {
+		stmt.Build(stmt.BuildClauses...)
+		return
+	}
+
+	// SELECT * FROM (SELECT … GROUP BY …) WHERE <having> ORDER BY … LIMIT …
+	inner, outer := splitBuildClauses(stmt.BuildClauses)
+	stmt.WriteString("SELECT * FROM (")
+	stmt.Build(inner...)
+	stmt.WriteString(") WHERE ")
+	clause.Where{Exprs: having}.Build(stmt)
+	for _, name := range outer {
+		if c, ok := stmt.Clauses[name]; ok {
+			stmt.WriteByte(' ')
+			c.Build(stmt)
+		}
+	}
+}
+
+// addSoftDeleteQueryClause adds the soft-delete filter. Models whose DeletedAt
+// is gorm.DeletedAt (or types.DeletedAt, which embeds it) carry GORM's
+// SoftDeleteQueryClause, which groups the user's conditions —
+// `(a OR b) AND deleted_at IS NULL` — before adding the filter. A DeletedAt of
+// another type gets the same treatment here. executeSQL widens
+// `deleted_at IS NULL` to also match NONE (a field that was never set).
+func addSoftDeleteQueryClause(stmt *gorm.Statement) {
+	if stmt.Schema == nil {
+		return
+	}
+	for _, c := range stmt.Schema.QueryClauses {
+		stmt.AddClause(c)
+	}
+	if _, done := stmt.Clauses["soft_delete_enabled"]; done || stmt.Unscoped {
+		return
+	}
+	f := stmt.Schema.LookUpField("DeletedAt")
+	if f == nil || f.DBName == "" {
+		return
+	}
+	if c, ok := stmt.Clauses["WHERE"]; ok {
+		if where, ok := c.Expression.(clause.Where); ok {
+			if hasLoneOr(where.Exprs) {
+				where.Exprs = []clause.Expression{clause.And(where.Exprs...)}
+				c.Expression = where
+				stmt.Clauses["WHERE"] = c
+			}
+		}
+	}
+	stmt.AddClause(clause.Where{Exprs: []clause.Expression{
+		clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: f.DBName}, Value: nil},
+	}})
+	stmt.Clauses["soft_delete_enabled"] = clause.Clause{}
+}
+
+// hasLoneOr reports whether exprs contains a single-expression OrConditions,
+// i.e. the WHERE reads `a OR b` and must be parenthesised before anything is
+// ANDed to it.
+func hasLoneOr(exprs []clause.Expression) bool {
+	for _, e := range exprs {
+		if or, ok := e.(clause.OrConditions); ok && len(or.Exprs) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// projectionColumns returns the columns for Select(...)/Omit(...), or for a
+// destination struct smaller than the model (or QueryFields mode). nil means
+// SELECT *.
+func projectionColumns(db *gorm.DB) []clause.Column {
+	stmt := db.Statement
+	switch {
+	case len(stmt.Selects) > 0:
+		cols := make([]clause.Column, len(stmt.Selects))
+		for i, name := range stmt.Selects {
+			if stmt.Schema != nil {
+				if f := stmt.Schema.LookUpField(name); f != nil && f.DBName != "" {
+					cols[i] = clause.Column{Name: f.DBName}
+					continue
+				}
+			}
+			cols[i] = clause.Column{Name: name, Raw: true}
+		}
+		return cols
+	case stmt.Schema != nil && len(stmt.Omits) > 0:
+		selected, _ := stmt.SelectAndOmitColumns(false, false)
+		cols := make([]clause.Column, 0, len(stmt.Schema.DBNames))
+		for _, name := range stmt.Schema.DBNames {
+			if v, ok := selected[name]; (ok && v) || !ok {
+				cols = append(cols, clause.Column{Table: stmt.Table, Name: name})
+			}
+		}
+		return cols
+	case stmt.Schema != nil && stmt.ReflectValue.IsValid():
+		queryFields := db.QueryFields
+		if !queryFields {
+			switch stmt.ReflectValue.Kind() {
+			case reflect.Struct:
+				queryFields = stmt.ReflectValue.Type() != stmt.Schema.ModelType
+			case reflect.Slice:
+				queryFields = stmt.ReflectValue.Type().Elem() != stmt.Schema.ModelType
+			}
+		}
+		if !queryFields {
+			return nil
+		}
+		smaller := gorm.Statement{DB: db}
+		if err := smaller.Parse(stmt.Dest); err != nil || (!db.QueryFields && smaller.Schema.ModelType == stmt.Schema.ModelType) {
+			return nil
+		}
+		cols := make([]clause.Column, len(smaller.Schema.DBNames))
+		for i, name := range smaller.Schema.DBNames {
+			cols[i] = clause.Column{Table: stmt.Table, Name: name}
+		}
+		return cols
+	}
+	return nil
+}
+
+// appendRawFields adds raw SurrealQL projection fields (graph traversals) to a
+// SELECT, keeping whatever it already selects (`*` when nothing).
+func appendRawFields(sel clause.Select, fields []string) clause.Select {
+	if len(fields) == 0 {
+		return sel
+	}
+	extra := strings.Join(fields, ", ")
+	if e, ok := sel.Expression.(clause.Expr); ok {
+		sel.Expression = clause.Expr{SQL: e.SQL + ", " + extra, Vars: e.Vars, WithoutParentheses: e.WithoutParentheses}
+		return sel
+	}
+	if sel.Expression != nil {
+		return sel
+	}
+	if len(sel.Columns) == 0 {
+		sel.Columns = []clause.Column{{Name: "*", Raw: true}}
+	}
+	for _, f := range fields {
+		sel.Columns = append(sel.Columns, clause.Column{Name: f, Raw: true})
+	}
+	return sel
+}
+
+// ensureGroupIdioms adds every GROUP BY column that the projection lacks:
+// SurrealQL rejects `SELECT avg(age) AS a FROM t GROUP BY name` ("Missing
+// group idiom name in statement selection"), SQL accepts it.
+func ensureGroupIdioms(sel clause.Select, group clause.GroupBy) clause.Select {
+	if sel.Expression != nil || len(sel.Columns) == 0 {
+		return sel
+	}
+	have := map[string]bool{}
+	for _, c := range sel.Columns {
+		for _, part := range splitTopCommas.Split(c.Name, -1) {
+			if m := selectAliasRe.FindStringSubmatch(part); m != nil {
+				part = m[1]
+			}
+			have[bareField(part)] = true
+		}
+	}
+	for _, g := range group.Columns {
+		if g.Raw && !plainColumns([]clause.Column{g}) {
+			continue
+		}
+		if !have[bareField(g.Name)] {
+			sel.Columns = append(sel.Columns, clause.Column{Name: g.Name, Raw: g.Raw})
+			have[bareField(g.Name)] = true
+		}
+	}
+	return sel
+}
+
+// bareField strips backticks and a table qualifier: "`users`.`name`" → "name".
+func bareField(s string) string {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "`", "")
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
+	}
+	return strings.ToLower(s)
+}
+
+// plainColumns reports whether every column is a bare field name, so it can be
+// used as a GROUP BY idiom.
+func plainColumns(cols []clause.Column) bool {
+	for _, c := range cols {
+		if c.Raw && strings.ContainsAny(strings.TrimSpace(c.Name), " ()+-*/,") {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	selectAliasRe  = regexp.MustCompile(`(?i)^\s*(.+?)\s+as\s+` + "`?" + `(\w+)` + "`?" + `\s*$`)
+	aggregateRe    = regexp.MustCompile(`(?i)\b(?:count|sum|avg|min|max)\s*\([^()]*\)`)
+	splitTopCommas = regexp.MustCompile(`\s*,\s*`)
+)
+
+// havingAsFilter turns HAVING conditions into a filter over the grouped rows:
+// SurrealQL has no HAVING, so the grouped SELECT becomes a subquery and the
+// conditions an outer WHERE. An aggregate the conditions use is replaced by the
+// alias it has in the projection (`AVG(age) AS avgage` → `avgage`); one that
+// is not projected is added to the projection under a generated alias.
+func havingAsFilter(having []clause.Expression, sel clause.Select) ([]clause.Expression, clause.Select) {
+	aliases := map[string]string{} // lower(expr) -> alias
+	var projected []string
+	if e, ok := sel.Expression.(clause.Expr); ok {
+		projected = splitTopCommas.Split(e.SQL, -1)
+	} else {
+		for _, c := range sel.Columns {
+			projected = append(projected, splitTopCommas.Split(c.Name, -1)...)
+		}
+	}
+	for _, p := range projected {
+		if m := selectAliasRe.FindStringSubmatch(p); m != nil {
+			aliases[normalizeAggregate(m[1])] = m[2]
+		}
+	}
+
+	var extra []string
+	out := make([]clause.Expression, 0, len(having))
+	for _, h := range having {
+		e, ok := h.(clause.Expr)
+		if !ok {
+			out = append(out, h)
+			continue
+		}
+		e.SQL = aggregateRe.ReplaceAllStringFunc(e.SQL, func(agg string) string {
+			key := normalizeAggregate(agg)
+			if a, ok := aliases[key]; ok {
+				return a
+			}
+			a := fmt.Sprintf("__having_%d", len(aliases)+1)
+			aliases[key] = a
+			extra = append(extra, agg+" AS "+a)
+			return a
+		})
+		out = append(out, e)
+	}
+	if len(extra) > 0 {
+		if len(sel.Columns) == 0 && sel.Expression == nil {
+			// A grouped SELECT * is rejected by SurrealDB anyway; keep it visible.
+			sel.Columns = []clause.Column{{Name: "*", Raw: true}}
+		}
+		sel = appendRawFields(sel, extra)
+	}
+	return out, sel
+}
+
+func normalizeAggregate(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
+// splitBuildClauses splits the SELECT build order into the part that goes in
+// the grouped subquery and the part that applies to the filtered result.
+func splitBuildClauses(all []string) (inner, outer []string) {
+	for _, name := range all {
+		switch name {
+		case "ORDER BY", "LIMIT", "FETCH":
+			outer = append(outer, name)
+		default:
+			inner = append(inner, name)
+		}
+	}
+	return inner, outer
 }
 
 func optimizeFindByID(db *gorm.DB) {

@@ -150,6 +150,8 @@ func deleteCallback(db *gorm.DB) {
 			}
 			// WHERE-based soft delete fallback (no direct ID — e.g. db.Where(...).Delete)
 			// Fall through to the clause-based builder below.
+			// Only live rows: soft-delete filter, with OR conditions grouped.
+			addSoftDeleteQueryClause(db.Statement)
 			db.Statement.AddClauseIfNotExists(clause.Update{})
 			db.Statement.AddClause(clause.Set{
 				{Column: clause.Column{Name: "deleted_at"}, Value: time.Now()},

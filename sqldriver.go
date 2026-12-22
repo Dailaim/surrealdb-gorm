@@ -114,8 +114,9 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
 	}
-	query = rewriteInLists(query)
-	results, err := c.run(ctx, query, c.params(args))
+	params := c.params(args)
+	query = rewriteSQLText(query, params)
+	results, err := c.run(ctx, query, params)
 	if err != nil {
 		return nil, &Error{Op: "query", Query: query, Err: err}
 	}
@@ -133,8 +134,9 @@ func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.Na
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
 	}
-	query = rewriteInLists(query)
-	results, err := c.run(ctx, query, c.params(args))
+	params := c.params(args)
+	query = rewriteSQLText(query, params)
+	results, err := c.run(ctx, query, params)
 	if err != nil {
 		return nil, &Error{Op: "exec", Query: query, Err: err}
 	}
