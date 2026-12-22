@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`types.Decimal` was sent as a string.** On `SCHEMAFULL` tables the `decimal`
+  field rejected it (`Expected none | decimal but found '1.5'`), and in queries
+  it compared as text. It is now sent as `models.DecimalString`, which the SDK
+  encodes as CBOR tag 10 (decimal).
+- **`Where("field IN ?", slice)` was a parse error.** GORM emits `IN ($p1, $p2)`,
+  which is not valid SurrealQL. Every value list made of placeholders is now
+  rewritten to an array, `IN [$p1, $p2]`, and an empty slice (`IN (NULL)`) to
+  `IN []`. This applies to queries, `Count`, `Update`, `Delete`, `Raw`/`Exec` and
+  `Row`/`Rows`. Previously only `id IN (...)` was handled.
+
 ## [1.5.0] - 2026-07-02
 
 ### Fixed

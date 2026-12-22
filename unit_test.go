@@ -51,6 +51,26 @@ func TestRewriteExecSQL(t *testing.T) {
 	}
 }
 
+func TestRewriteInLists(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"SELECT * FROM `u` WHERE `name` IN ($p1,$p2)", "SELECT * FROM `u` WHERE `name` IN [$p1, $p2]"},
+		{"SELECT * FROM `u` WHERE `n` IN ($p1)", "SELECT * FROM `u` WHERE `n` IN [$p1]"},
+		{"SELECT * FROM `u` WHERE `n` NOT IN ( $p1 , $p2 )", "SELECT * FROM `u` WHERE `n` NOT IN [$p1, $p2]"},
+		{"SELECT * FROM `u` WHERE a in ($p1,$p2) AND b IN ($p3)", "SELECT * FROM `u` WHERE a IN [$p1, $p2] AND b IN [$p3]"},
+		// Empty slice: GORM emits IN (NULL).
+		{"SELECT * FROM `u` WHERE `n` IN (NULL)", "SELECT * FROM `u` WHERE `n` IN []"},
+		// Untouched: subqueries, arrays, JOIN, plain parentheses.
+		{"SELECT * FROM u WHERE n IN (SELECT VALUE n FROM v)", "SELECT * FROM u WHERE n IN (SELECT VALUE n FROM v)"},
+		{"SELECT * FROM u WHERE n IN [$p1, $p2]", "SELECT * FROM u WHERE n IN [$p1, $p2]"},
+		{"SELECT * FROM u JOIN ($p1) WHERE (a = $p2)", "SELECT * FROM u JOIN ($p1) WHERE (a = $p2)"},
+	}
+	for _, c := range cases {
+		if got := rewriteInLists(c.in); got != c.want {
+			t.Errorf("rewriteInLists(%q) =\n  %q\nwant\n  %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestOptimizeFindByIDList(t *testing.T) {
 	rid := func(s string) *TypesM.RecordID { r, _ := TypesM.ParseRecordID(s); return r }
 

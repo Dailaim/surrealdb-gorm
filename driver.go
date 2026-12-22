@@ -130,7 +130,7 @@ func rewriteExecSQL(query string) string {
 		}
 	}
 
-	return query
+	return rewriteInLists(query)
 }
 
 // extractRecordID coerces an interface{} arg value into a *sdkModels.RecordID.
