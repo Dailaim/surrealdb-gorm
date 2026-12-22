@@ -104,6 +104,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`AutoMigrate` stalled for 30 s per index on SurrealDB 4.0.** A blocking
+  `DEFINE INDEX` on 4.0 waits for every transaction still open on the server
+  (any session, even read-only), so one long or abandoned transaction made each
+  index definition hit the query timeout (`context deadline exceeded`). Indexes
+  are now defined `CONCURRENTLY`; on tables that hold records the migrator
+  waits up to 2 s for the build and reports a failed build (e.g. a `UNIQUE`
+  index over duplicates, whose definition is then removed). Existing indexes
+  are no longer re-sent on every `AutoMigrate`.
+- **GORM Migrator methods fell back to SQL that SurrealDB rejects.** Now native:
+  `DropTable` (`REMOVE TABLE IF EXISTS`), `GetTables`, `ColumnTypes` (from
+  `INFO FOR TABLE`: id as primary key, type, nullable, default, comment,
+  unique), `AddColumn`/`AlterColumn`/`MigrateColumn` (`DEFINE FIELD`),
+  `DropColumn` (`REMOVE FIELD`), `CreateIndex`, `DropIndex` (`REMOVE INDEX`),
+  `RenameIndex` (redefine + remove) and `GetIndexes`.
+- `AutoMigrate`/`CreateTable` ignored a `db.Table("name")` override when
+  defining the table, fields and indexes; `AutoMigrate` now also migrates
+  related models like GORM does (unless `IgnoreRelationshipsWhenMigrating`;
+  `-:migration` relations are skipped) and never tightens an existing optional
+  field to NOT NULL.
+- The `unique` tag was ignored; it now creates a `UNIQUE` index named like
+  GORM's constraint (`uni_<table>_<column>`).
+- **SQL type tags produced invalid `DEFINE FIELD`.** `type:varchar(50)`,
+  `char(n)`, `text`, `bigint`, `double precision`, `decimal(10,2)`,
+  `boolean`, `timestamp`, `bytea`, ... now map to `string`/`int`/`float`/
+  `decimal`/`bool`/`datetime`/`bytes`; unknown names fall back to the Go type.
+  SurrealDB types (`record<user>`, `option<int>`, ...) are used as is.
+- **`default:` tags became invalid DEFAULT clauses** (`DEFAULT '18'` on an
+  `int`, `DEFAULT 'NULL'`). Numbers are now unquoted, strings quoted once,
+  booleans `true`/`false`, `CURRENT_TIMESTAMP`/`now()` become `time::now()`,
+  `gen_random_uuid()` becomes `rand::uuid::v4()`, and `default:null` adds no
+  DEFAULT. The `comment:` tag now becomes the field's `COMMENT`.
 - **Raw reads inside `db.Transaction(...)` failed.** `tx.Raw(...).Scan(&dest)`,
   `.Rows()`, `.Row()` and `tx.Model(...).Rows()` returned
   `raw QueryContext rows not supported` (or a nil `*sql.Row`). They now run on
