@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer supported (the range of `surrealdb.go/v2`).
 - `class:MTREE` indexes now fail in `AutoMigrate` (removed in SurrealDB v3).
 - `class:FULLTEXT` indexes are created as `FULLTEXT ANALYZER <name> BM25`.
+- **Live queries have one API: `surrealdb.Live(db, table, surrealdb.LiveOptions{Diff: ...})`**
+  returning a `*LiveQuery` with `ID()`, `Notifications()` and `Close()`.
+  Removed `LiveSelect`, `LiveNotifications`, `KillLiveQuery`,
+  `CloseLiveNotifications`, `NewLiveQuery` and the old `LiveQuery` fields and
+  `Kill` method. Notifications are now `surrealdb.LiveNotification`
+  (`Action` of type `LiveAction`: `LiveCreate`/`LiveUpdate`/`LiveDelete`/`LiveKilled`,
+  `Result map[string]any`, `Patch` in diff mode, `Decode(&v)`), so the SDK's
+  `connection` package is no longer needed. `Close` is idempotent and kills the
+  query on the server; cancelling the context from `db.WithContext(ctx)` does
+  the same.
 
 ### Changed
 

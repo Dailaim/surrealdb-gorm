@@ -233,15 +233,29 @@ Generates a single `INSERT INTO users [{...}, {...}, {...}]`.
 > Requires WebSocket connection.
 
 ```go
-live, err := surrealdb.NewLiveQuery(db, "users", false)
-
-notifications, err := live.Notifications()
-for notif := range notifications {
-    fmt.Println(notif.Action, notif.Result)
+live, err := surrealdb.Live(db.WithContext(ctx), "users", surrealdb.LiveOptions{})
+if err != nil {
+    return err
 }
+defer live.Close() // kills the query on the server; safe to call twice
 
-live.Kill()
+for n := range live.Notifications() {
+    switch n.Action {
+    case surrealdb.LiveCreate, surrealdb.LiveUpdate, surrealdb.LiveDelete:
+        var u User
+        if err := n.Decode(&u); err == nil {
+            fmt.Println(n.Action, u.Name)
+        }
+    }
+}
 ```
+
+- The channel closes when you call `Close`, when `ctx` is cancelled (the query
+  is killed on the server too), or after a `LiveKilled` notification.
+- `n.Result` is the record as a `map[string]any`; `n.Decode(&v)` decodes it
+  into a struct.
+- `LiveOptions{Diff: true}` sends JSON Patch operations instead of the record
+  (in `n.Patch`; `n.Result` is nil).
 
 ---
 
