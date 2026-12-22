@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*surrealdb.Error` implements `Is`, classifying the server error by its
   structured kind or by the messages SurrealDB v3.3/v4.0 return, so callers no
   longer match on message text. Not found stays `gorm.ErrRecordNotFound`.
+- `types.ResolveValuer(v)` returns a `driver.Valuer`'s value (leaving the
+  driver's and the SDK's own types alone); `ToSDKValue` uses it.
 - Docs: package overviews for pkg.go.dev (`doc.go` in every package), runnable
   `Example*` functions, an `llms.txt` guide for AI assistants, and README
   "Quick start" / "Upgrading from v1" sections.
@@ -217,6 +219,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ILIKE` is case-insensitive.
 - **`x IN (SELECT col FROM …)` subqueries matched nothing** (a SurrealQL SELECT
   returns objects); single-field subqueries become `SELECT VALUE col`.
+- **`Create` follows GORM's semantics** (it now builds its values with GORM's
+  own `callbacks.ConvertToCreateValues`):
+  - `gorm:"serializer:json"` fields no longer crash the process with a stack
+    overflow; they are stored in their serialized form and read back decoded.
+  - Embedded structs (`embedded`, `embeddedPrefix`, by value or pointer) no
+    longer panic (`reflect: Field index out of range`) on create or on read.
+  - `Model(&T{}).Create(map[string]any{...})`, `Table(t).Create(map)` and
+    `[]map[string]any` work (they panicked or failed with
+    `json: Unmarshal(non-pointer map...)`); missing keys get the model's
+    `default:` tag values.
+  - `driver.Valuer` values (`sql.NullString`, `sql.NullInt64`, `sql.NullTime`,
+    `gorm.DeletedAt`, custom Valuers) are sent as their `Value()`, and an
+    invalid one leaves the field unset, instead of being sent as a raw struct.
+    The driver's own types keep their native encoding.
+  - `Omit`/`Select` are honoured; zero values of scalar fields (`Balance: 0`,
+    `false`, `""`) are written instead of left as NONE; `default:` tag values
+    are applied and written back; an explicit `CreatedAt` and a
+    `gorm.Config.NowFunc`/`Session{NowFunc}` are used for timestamps.
+  - A preset record id (`ID: types.NewRecordID("users", "john-doe")`) now
+    creates that record (it silently stored nothing); creating it again fails
+    as a duplicate. `clause.OnConflict{DoNothing: true}` ignores existing
+    records and `OnConflict{UpdateAll: true}` / `DoUpdates` upsert them.
+  - An empty slice returns `gorm.ErrEmptySlice` and a nil element
+    `gorm.ErrInvalidData` (they panicked or succeeded).
 
 ## [1.5.1] - Unreleased
 

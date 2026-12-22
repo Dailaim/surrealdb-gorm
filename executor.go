@@ -1,7 +1,7 @@
 package surrealdb
 
 import (
-	"database/sql"
+	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -46,7 +46,7 @@ func execTxQuery(db *gorm.DB, d *Dialector, sql string, params map[string]interf
 
 var (
 	timeType    = reflect.TypeOf(time.Time{})
-	scannerType = reflect.TypeOf((*sql.Scanner)(nil)).Elem()
+	scannerType = reflect.TypeOf((*stdsql.Scanner)(nil)).Elem()
 )
 
 // isPluckElem reports whether a Pluck/Scan destination slice holds single
@@ -74,7 +74,7 @@ func pluckValue(t reflect.Type, v interface{}) (reflect.Value, bool) {
 	if err := json.Unmarshal(vb, elem.Interface()); err == nil {
 		return elem.Elem(), true
 	}
-	if sc, ok := elem.Interface().(sql.Scanner); ok {
+	if sc, ok := elem.Interface().(stdsql.Scanner); ok {
 		// Scanners get database/sql driver values only, as with any SQL driver.
 		var tv time.Time
 		if json.Unmarshal(vb, &tv) == nil {
@@ -411,7 +411,16 @@ func executeSQL(db *gorm.DB) {
 								continue
 							}
 							if val, ok := resultMap[field.DBName]; ok {
-								fieldVal := db.Statement.ReflectValue.FieldByIndex(field.StructField.Index)
+								if field.Serializer != nil {
+									// Decode through the field's serializer, as gorm.Scan does.
+									pv := field.NewValuePool.Get()
+									if sc, ok := pv.(stdsql.Scanner); ok && sc.Scan(val) == nil {
+										_ = field.Set(db.Statement.Context, db.Statement.ReflectValue, pv)
+									}
+									field.NewValuePool.Put(pv)
+									continue
+								}
+								fieldVal := field.ReflectValueOf(db.Statement.Context, db.Statement.ReflectValue)
 								if fieldVal.CanAddr() {
 									valBytes, err := json.Marshal(val)
 									if err == nil {
