@@ -21,6 +21,7 @@ func createCallback(db *gorm.DB) {
 		return
 	}
 	if db.DryRun {
+		buildDryRunCreate(db)
 		return
 	}
 

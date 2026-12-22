@@ -361,7 +361,8 @@ m.SetTableSchemaFull("users")
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |
 | `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
 | `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
-| `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()` |
+| `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()`; the `*sql.DB` of `db.DB()` (`Close` closes the connection) |
+| `explain.go` | `Dialector.Explain` (`$pN` → SurrealQL literals, for `ToSQL`/logs), DryRun Create SQL |
 | `batch.go` | `CreateMany()` for native SurrealDB batch INSERT |
 | `callback_create.go` | GORM CREATE callback with CBOR serialization |
 | `callback_delete.go` | GORM DELETE callback (conditional WHERE for global deletes) |

@@ -104,6 +104,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`db.DB()` returned `gorm.ErrInvalidDB`.** It now returns the driver's
+  `*sql.DB`: `Ping` checks the server, `Close` closes the SurrealDB connection,
+  and `Stats`/`SetMaxOpenConns`/... work (pool settings only bound the
+  database/sql layer; all statements share one WebSocket connection).
+- **`PrepareStmt: true` (config or session) failed** (`invalid db` / `invalid
+  transaction`). It is accepted and behaves like normal mode: SurrealDB has no
+  prepared statements, and operations inside a transaction run on it.
+- **Transactions now behave like `*sql.Tx`:** `Rollback` after `Commit` (and
+  `Commit` after `Rollback`) returns an error wrapping `sql.ErrTxDone` instead
+  of `nil`, and a transaction whose context ends (e.g.
+  `gorm.Config.DefaultTransactionTimeout`) is rolled back and fails on use.
+- **Interactive transactions could stay open on the server.** A transaction
+  dropped without `Commit`/`Rollback` (e.g. `tx := db.Begin()` followed by an
+  early return), or whose context timed out, stayed open until the connection
+  closed; on SurrealDB v4 every later `DEFINE INDEX` then waited ~30 s. Such
+  transactions are now cancelled when their context ends, when they are
+  garbage collected, and by `db.DB().Close()`.
+- **`Update`/`Delete` without conditions updated or deleted the whole table.**
+  They now fail with `gorm.ErrMissingWhereClause`, as in GORM, unless the model
+  has a primary key value or `Session{AllowGlobalUpdate: true}` is used.
+- **`DryRun` Create built no SQL, and `db.ToSQL`/`Dialector.Explain` left
+  `$pN` placeholders.** DryRun Create now fills `Statement.SQL`/`Vars`
+  (`INSERT INTO ... VALUES ...`), and `Explain` renders the values as SurrealQL
+  literals (`'it\'s'`, `d'2024-01-02T03:04:05Z'`, `users:alice`, `NULL`, ...),
+  which also makes `db.Debug()` logs show the values.
 - **Raw reads inside `db.Transaction(...)` failed.** `tx.Raw(...).Scan(&dest)`,
   `.Rows()`, `.Row()` and `tx.Model(...).Rows()` returned
   `raw QueryContext rows not supported` (or a nil `*sql.Row`). They now run on

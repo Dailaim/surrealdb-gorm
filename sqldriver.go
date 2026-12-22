@@ -23,15 +23,21 @@ import (
 // to implement a database/sql driver and open a *sql.DB with sql.OpenDB.
 //
 // This layer is ADDITIVE: the normal GORM callbacks (Create/Query/Update/Delete)
-// still run through executeSQL and the SDK directly. It only backs the raw-row
+// still run through executeSQL and the SDK directly. It backs the raw-row
 // paths — db.Raw(sql).Rows(), db.ScanRows, LIVE SELECT / SHOW CHANGES scanning —
-// that previously failed because QueryContext was a stub. Inside
+// and is the *sql.DB that gorm's db.DB() returns (Dialector.GetDBConn): Ping,
+// Close (closes the SurrealDB connection) and Stats work; pool settings
+// (SetMaxOpenConns, ...) only bound this layer, since every sdConn shares the
+// Dialector's single multiplexed WebSocket connection. Inside
 // db.Transaction(...) the same layer is used, with the SDK transaction passed
 // through the context (withSDKTx).
 // ============================================================================
 
 // sdConnector is a database/sql driver.Connector backed by an existing
 // SurrealDB connection owned by the Dialector.
+//
+// It is also an io.Closer: sql.DB.Close (the *sql.DB returned by gorm's
+// db.DB()) closes the SurrealDB connection, as it would for any SQL driver.
 type sdConnector struct {
 	dialector *Dialector
 }
@@ -44,6 +50,19 @@ func (c *sdConnector) Connect(_ context.Context) (driver.Conn, error) {
 }
 
 func (c *sdConnector) Driver() driver.Driver { return sdDriver{} }
+
+// Close rolls back the interactive transactions still open on the
+// Dialector's SurrealDB connection, then closes it. database/sql calls it
+// once, from sql.DB.Close.
+func (c *sdConnector) Close() error {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.dialector.cancelOpenTxs(ctx)
+	return c.dialector.Conn.Close(ctx)
+}
 
 // sdDriver exists to satisfy driver.Connector.Driver(). Open is unused because
 // connections are created via sql.OpenDB(connector), not sql.Open(name, dsn).
@@ -61,8 +80,76 @@ type sdConn struct {
 	dialector *Dialector
 }
 
-func (c *sdConn) Prepare(string) (driver.Stmt, error) {
-	return nil, fmt.Errorf("surrealdb: Prepare not supported; queries run via QueryerContext")
+// Prepare returns a statement that keeps only the query text: SurrealDB has
+// no server-side prepared statements. It exists so *sql.DB.Prepare and gorm's
+// PrepareStmt mode work.
+func (c *sdConn) Prepare(query string) (driver.Stmt, error) {
+	return c.PrepareContext(context.Background(), query)
+}
+
+// PrepareContext is Prepare, binding the statement to the SDK transaction
+// carried by ctx (see withSDKTx), if any.
+func (c *sdConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return nil, fmt.Errorf("surrealdb: connection not initialized")
+	}
+	tx, _ := ctx.Value(sdkTxCtxKey{}).(*surrealdb.Transaction)
+	return &sdStmt{conn: c, query: query, tx: tx}, nil
+}
+
+// Ping checks that the SurrealDB connection answers a trivial query.
+func (c *sdConn) Ping(ctx context.Context) error {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return driver.ErrBadConn
+	}
+	if _, err := surrealdb.Query[interface{}](ctx, c.dialector.Conn, "RETURN true", nil); err != nil {
+		return &Error{Op: "ping", Err: err}
+	}
+	return nil
+}
+
+// sdStmt is a "prepared" statement: the query text, run through the owning
+// sdConn on every execution (on tx when it was prepared inside one).
+type sdStmt struct {
+	conn  *sdConn
+	query string
+	tx    *surrealdb.Transaction
+}
+
+func (s *sdStmt) Close() error { return nil }
+
+// NumInput returns -1: database/sql does not check the argument count.
+func (s *sdStmt) NumInput() int { return -1 }
+
+func (s *sdStmt) ctx(ctx context.Context) context.Context {
+	if s.tx != nil {
+		return withSDKTx(ctx, s.tx)
+	}
+	return ctx
+}
+
+func (s *sdStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	return s.conn.ExecContext(s.ctx(ctx), s.query, args)
+}
+
+func (s *sdStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return s.conn.QueryContext(s.ctx(ctx), s.query, args)
+}
+
+func (s *sdStmt) Exec(args []driver.Value) (driver.Result, error) {
+	return s.ExecContext(context.Background(), namedValues(args))
+}
+
+func (s *sdStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return s.QueryContext(context.Background(), namedValues(args))
+}
+
+func namedValues(args []driver.Value) []driver.NamedValue {
+	out := make([]driver.NamedValue, len(args))
+	for i, v := range args {
+		out[i] = driver.NamedValue{Ordinal: i + 1, Value: v}
+	}
+	return out
 }
 
 func (c *sdConn) Close() error { return nil }
