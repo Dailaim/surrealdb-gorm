@@ -258,3 +258,18 @@ func TestDryRunAndToSQL(t *testing.T) {
 		t.Errorf("ToSQL update = %q", sql)
 	}
 }
+
+// TestRowScanSelectOrder checks that Row().Scan assigns columns in SELECT
+// order (rows are objects on the wire, whose key order is lost).
+func TestRowScanSelectOrder(t *testing.T) {
+	db := openSQLDBTestDB(t, &gorm.Config{})
+	if err := db.Create(&SQLDBItem{Name: "zed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	var count int64
+	err := db.Model(&SQLDBItem{}).Select("name, count() AS cnt").Where("name = ?", "zed").Group("name").Row().Scan(&name, &count)
+	if err != nil || name != "zed" || count != 1 {
+		t.Errorf("Row().Scan = (%q, %d), %v; want (\"zed\", 1)", name, count, err)
+	}
+}
