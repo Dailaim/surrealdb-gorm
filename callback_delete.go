@@ -55,7 +55,7 @@ func hasWhereConditions(stmt *gorm.Statement) bool {
 	return false
 }
 
-func DeleteCallback(db *gorm.DB) {
+func deleteCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}

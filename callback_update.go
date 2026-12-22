@@ -12,7 +12,7 @@ import (
 	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
-func UpdateCallback(db *gorm.DB) {
+func updateCallback(db *gorm.DB) {
 	// Save edge join tables NOW before building the UPDATE SQL.
 	if db.Statement.Schema != nil && db.Error == nil {
 		dialector := db.Dialector.(*Dialector)
@@ -75,7 +75,7 @@ func UpdateCallback(db *gorm.DB) {
 						Relation: sdkModels.Table(registeredEdge),
 					}
 					var relErr error
-					if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+					if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 						_, relErr = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel2)
 					} else {
 						_, relErr = surrealdb.InsertRelation[interface{}](db.Statement.Context, dialector.Conn, rel2)

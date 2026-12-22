@@ -16,10 +16,10 @@ import (
 )
 
 // ============================================================================
-// SurrealTx — GORM-compatible native interactive transaction (SurrealDB v3+)
+// surrealTx — GORM-compatible native interactive transaction (SurrealDB v3+)
 // ============================================================================
 
-// SurrealTx wraps a real *surrealdb.Transaction and implements gorm.ConnPool +
+// surrealTx wraps a real *surrealdb.Transaction and implements gorm.ConnPool +
 // gorm.TxCommitter.
 //
 // Every statement (read or write) is executed immediately against the open
@@ -27,15 +27,21 @@ import (
 // transparently.
 //
 // Requires SurrealDB v3+ and a WebSocket connection.
-type SurrealTx struct {
+type surrealTx struct {
 	dialector *Dialector
 	ctx       context.Context
 	sdkTx     *surrealdb.Transaction
 }
 
+var (
+	_ gorm.ConnPool    = (*surrealTx)(nil)
+	_ gorm.TxCommitter = (*surrealTx)(nil)
+	_ sql.Result       = driverResult{}
+)
+
 // SDKTx returns the underlying *surrealdb.Transaction so that callbacks
-// (CreateCallback, executeSQL, etc.) can use the SDK functions directly.
-func (t *SurrealTx) SDKTx() *surrealdb.Transaction { return t.sdkTx }
+// (createCallback, executeSQL, etc.) can use the SDK functions directly.
+func (t *surrealTx) SDKTx() *surrealdb.Transaction { return t.sdkTx }
 
 // — gorm.ConnPool interface —
 
@@ -44,7 +50,7 @@ func (t *SurrealTx) SDKTx() *surrealdb.Transaction { return t.sdkTx }
 // It applies the same rewrites as Dialector.ExecContext (edge INSERT intercept,
 // UPDATE id-strip, DELETE FROM translation) so that operations issued inside a
 // transaction behave identically to those on the shared connection.
-func (t *SurrealTx) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+func (t *surrealTx) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	if t.sdkTx.IsClosed() {
 		return nil, errors.New("surrealdb: transaction already done")
 	}
@@ -70,7 +76,7 @@ func (t *SurrealTx) ExecContext(ctx context.Context, query string, args ...inter
 					if _, err := surrealdb.InsertRelation[interface{}](ctx, t.sdkTx, rel); err != nil {
 						return nil, &Error{Op: "relate", Query: query, Err: err}
 					}
-					return DriverResult{Rows: 1}, nil
+					return driverResult{Rows: 1}, nil
 				}
 			}
 		}
@@ -93,27 +99,27 @@ func (t *SurrealTx) ExecContext(ctx context.Context, query string, args ...inter
 			return nil, newStatusError("exec", query, r.Status, r.Result)
 		}
 	}
-	return DriverResult{Rows: count}, nil
+	return driverResult{Rows: count}, nil
 }
 
 // QueryContext executes a SELECT immediately on the open transaction.
 // Reads see all writes made earlier in the same transaction.
-func (t *SurrealTx) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+func (t *surrealTx) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
 	return nil, errors.New("surrealdb: raw QueryContext rows not supported; use db.Raw(...).Scan(&dest)")
 }
 
-func (t *SurrealTx) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
+func (t *surrealTx) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
 	return nil
 }
 
-func (t *SurrealTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+func (t *surrealTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	return nil, errors.New("surrealdb: PrepareContext not supported")
 }
 
 // — gorm.TxCommitter interface —
 
 // Commit commits the transaction, making all changes visible to other sessions.
-func (t *SurrealTx) Commit() error {
+func (t *surrealTx) Commit() error {
 	if t.sdkTx.IsClosed() {
 		return nil // already committed or rolled back — treat as no-op
 	}
@@ -121,7 +127,7 @@ func (t *SurrealTx) Commit() error {
 }
 
 // Rollback cancels the transaction, discarding all changes.
-func (t *SurrealTx) Rollback() error {
+func (t *surrealTx) Rollback() error {
 	if t.sdkTx.IsClosed() {
 		return nil
 	}

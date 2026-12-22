@@ -121,7 +121,7 @@ func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.Na
 		}
 		n = int64(countResult(res.Result))
 	}
-	return DriverResult{Rows: n}, nil
+	return driverResult{Rows: n}, nil
 }
 
 // sdRows implements driver.Rows over a SurrealDB result set. Column names are

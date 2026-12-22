@@ -16,7 +16,7 @@ import (
 	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
-func CreateCallback(db *gorm.DB) {
+func createCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}
@@ -103,7 +103,7 @@ func CreateCallback(db *gorm.DB) {
 					strings.Join(setParts, ", "))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 				} else {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
@@ -152,7 +152,7 @@ func CreateCallback(db *gorm.DB) {
 			}
 			var result *interface{}
 			var err error
-			if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+			if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 				result, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel)
 			} else {
 				result, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, dialector.Conn, rel)
@@ -246,7 +246,7 @@ func CreateCallback(db *gorm.DB) {
 					strings.Join(setParts, ", "))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 				} else {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
@@ -266,7 +266,7 @@ func CreateCallback(db *gorm.DB) {
 					Relation: sdkModels.Table(registeredName),
 				}
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					_, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel)
 				} else {
 					_, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, dialector.Conn, rel)
@@ -328,7 +328,7 @@ func CreateCallback(db *gorm.DB) {
 		// inserts participate in db.Transaction(...).
 		var created *[]interface{}
 		var err error
-		if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+		if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 			created, err = surrealdb.Insert[interface{}](db.Statement.Context, txConn.SDKTx(), table, objects)
 		} else {
 			created, err = surrealdb.Insert[interface{}](db.Statement.Context, dialector.Conn, table, objects)
@@ -406,7 +406,7 @@ func CreateCallback(db *gorm.DB) {
 		// the open transaction (read-your-own-writes).
 		var created *interface{}
 		var err error
-		if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+		if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 			if whatRecord != nil {
 				created, err = surrealdb.Update[interface{}](db.Statement.Context, txConn.SDKTx(), *whatRecord, createData)
 			} else {

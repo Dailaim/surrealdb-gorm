@@ -68,7 +68,7 @@ func optimizeFindByIDList(db *gorm.DB) {
 	db.Statement.SQL.WriteString(sql)
 }
 
-func QueryCallback(db *gorm.DB) {
+func queryCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}

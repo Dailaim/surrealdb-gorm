@@ -134,7 +134,7 @@ func (dialector *Dialector) Initialize(db *gorm.DB) (err error) {
 	// Disable GORM's implicit per-statement transaction wrapping.
 	db.Config.SkipDefaultTransaction = true
 
-	RegisterCallbacks(db)
+	registerCallbacks(db)
 	return nil
 }
 
@@ -431,7 +431,7 @@ func (dialector *Dialector) BeginTx(ctx context.Context, opts *sql.TxOptions) (g
 	if err != nil {
 		return nil, fmt.Errorf("surrealdb BeginTx: %w", err)
 	}
-	return &SurrealTx{
+	return &surrealTx{
 		dialector: dialector,
 		ctx:       ctx,
 		sdkTx:     sdkTx,
