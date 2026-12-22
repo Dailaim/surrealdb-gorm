@@ -28,14 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`data` may be nil). The context comes from `db.WithContext(ctx)`, and called with
   the tx inside `db.Transaction(...)` the edge is created in that transaction.
 
-### Added
-
-- `MigratorOf(db)` returns the driver's `Migrator` with all SurrealDB helpers
-  (DefineEvent, AlterField, DefineBucket, analyzers, ...), replacing
-  `surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}`.
-- `DialectorOf(db)` returns the `*Dialector` behind a `*gorm.DB`, replacing
-  `db.Dialector.(*surrealdb.Dialector)`. Both panic with a clear message if `db`
-  was not opened with this driver.
 - **Live queries have one API: `surrealdb.Live(db, table, surrealdb.LiveOptions{Diff: ...})`**
   returning a `*LiveQuery` with `ID()`, `Notifications()` and `Close()`.
   Removed `LiveSelect`, `LiveNotifications`, `KillLiveQuery`,
@@ -64,14 +56,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now internal. `types.ToInt64` / `ToFloat64` / `ToUint64` remain.
 - `ListFiles(db, bucket, opts)` takes `*surrealdb.ListFilesOptions{Prefix, Start, Limit}`
   instead of `map[string]interface{}`.
-
-- `types.NewRecordID(table, id)` builds a `*types.RecordID` from any id value
-  (string ids need no escaping) and `types.MustRecordID("user:⟨john-doe⟩")`
-  parses or panics, for constants and tests.
 - Errors from `Create`/`CreateInBatches`, `CreateMany`, `Delete`, transaction
   `Commit` and `surrealdb.Transaction` are now `*surrealdb.Error` (were the raw
   SDK error or a `fmt` wrap), so their text is prefixed `surrealdb <op>: `.
 
+### Added
+
+- `MigratorOf(db)` returns the driver's `Migrator` with all SurrealDB helpers
+  (DefineEvent, AlterField, DefineBucket, analyzers, ...), replacing
+  `surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}`.
+- `DialectorOf(db)` returns the `*Dialector` behind a `*gorm.DB`, replacing
+  `db.Dialector.(*surrealdb.Dialector)`. Both panic with a clear message if `db`
+  was not opened with this driver.
+- `types.NewRecordID(table, id)` builds a `*types.RecordID` from any id value
+  (string ids need no escaping) and `types.MustRecordID("user:⟨john-doe⟩")`
+  parses or panics, for constants and tests.
 - **Sentinel errors for `errors.Is`:** `ErrUniqueViolation`, `ErrRecordExists`,
   `ErrSchemaViolation`, `ErrParse`, `ErrPermission`, `ErrTransactionConflict`.
   `*surrealdb.Error` implements `Is`, classifying the server error by its
