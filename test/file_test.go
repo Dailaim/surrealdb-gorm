@@ -103,6 +103,15 @@ func TestFileContentIO(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, exists, "renamed file should exist")
 
+	// typed list options: prefix + limit
+	listing, err = surrealdb.ListFiles(db, "assets", &surrealdb.ListFilesOptions{Prefix: "/greeting-"})
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, "/greeting-final.txt", listing[0].File.Key)
+	listing, err = surrealdb.ListFiles(db, "assets", &surrealdb.ListFilesOptions{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+
 	require.NoError(t, surrealdb.DeleteFile(db, f))
 	exists, err = surrealdb.FileExists(db, f)
 	require.NoError(t, err)

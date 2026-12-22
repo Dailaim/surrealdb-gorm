@@ -166,18 +166,51 @@ func FileHead(db *gorm.DB, f TypesM.File) (*FileInfo, error) {
 	return &info, nil
 }
 
-// ListFiles lists the files in a bucket. opts is an optional SurrealQL options
-// object, e.g. map[string]any{"prefix": "/img/", "limit": 100}.
-func ListFiles(db *gorm.DB, bucket string, opts map[string]interface{}) ([]FileInfo, error) {
+// ListFilesOptions narrows the result of ListFiles (the options object of
+// SurrealQL file::list). Zero-valued fields are not sent.
+type ListFilesOptions struct {
+	// Prefix keeps only files whose key begins with this value, e.g. "/img/".
+	Prefix string
+	// Start lists only files ordered after this key (for pagination).
+	Start string
+	// Limit caps the number of files returned; 0 means no limit.
+	Limit int
+}
+
+// toSurreal returns the file::list options object, or nil when no option is set.
+func (o *ListFilesOptions) toSurreal() map[string]interface{} {
+	if o == nil {
+		return nil
+	}
+	m := map[string]interface{}{}
+	if o.Prefix != "" {
+		m["prefix"] = o.Prefix
+	}
+	if o.Start != "" {
+		m["start"] = o.Start
+	}
+	if o.Limit > 0 {
+		m["limit"] = o.Limit
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+// ListFiles lists the files in a bucket. opts may be nil to list everything:
+//
+//	surrealdb.ListFiles(db, "assets", &surrealdb.ListFilesOptions{Prefix: "/img/", Limit: 100})
+func ListFiles(db *gorm.DB, bucket string, opts *ListFilesOptions) ([]FileInfo, error) {
 	d, ctx, err := fileConn(db)
 	if err != nil {
 		return nil, err
 	}
 	query := "RETURN file::list($b)"
 	params := map[string]interface{}{"b": bucket}
-	if opts != nil {
+	if o := opts.toSurreal(); o != nil {
 		query = "RETURN file::list($b, $o)"
-		params["o"] = opts
+		params["o"] = o
 	}
 	res, err := surrealdb.Query[[]FileInfo](ctx, d.Conn, query, params)
 	if err != nil {

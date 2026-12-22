@@ -49,7 +49,7 @@ func ToSDKValue(v interface{}) interface{} {
 			return nil
 		}
 		return &models.GeometryPoint{Longitude: val.Coordinates[0], Latitude: val.Coordinates[1]}
-	case GeometryLine:
+	case GeometryLineString:
 		line := make(models.GeometryLine, len(val.Coordinates))
 		for i, c := range val.Coordinates {
 			if len(c) == 2 {
@@ -57,7 +57,7 @@ func ToSDKValue(v interface{}) interface{} {
 			}
 		}
 		return &line
-	case *GeometryLine:
+	case *GeometryLineString:
 		if val == nil {
 			return nil
 		}

@@ -123,7 +123,7 @@ The `types` package provides SurrealDB-native Go types that serialize correctly 
 
 | Go Type | SurrealDB Type | Notes |
 |---|---|---|
-| `types.RecordID` | `record<T>` | Parsed from `"table:id"` strings |
+| `types.RecordID` | `record<T>` | `NewRecordID(table, id)` or `ParseRecordID("table:id")` |
 | `types.Link[T]` | `record<T>` | Smart link: holds ID or full object after FETCH |
 | `types.SliceLink[T]` | `array<record<T>>` | Slice of links |
 | `types.DateTime` | `datetime` | Wraps `time.Time` |
@@ -132,13 +132,23 @@ The `types` package provides SurrealDB-native Go types that serialize correctly 
 | `types.Duration` | `duration` | SurrealDB duration |
 | `types.GeometryPoint` | `geometry` | GeoJSON point |
 
-Also available: `types.Duration`, `types.Bytes`, `types.Regex`, and the geometry family (`GeometryLine`, `GeometryPolygon`, …).
+Also available: `types.Duration`, `types.Bytes`, `types.Regex`, and the geometry family — each type `GeometryX` has a constructor `NewGeometryX` (`NewGeometryPoint(lon, lat)`, `NewGeometryLineString`, `NewGeometryPolygon`, `NewGeometryMultiPoint`, `NewGeometryMultiLineString`, `NewGeometryMultiPolygon`, `NewGeometryCollection`).
 
 ```go
 import "github.com/dailaim/surrealdb-gorm/v2/types"
 
-id, err := types.ParseRecordID("users:abc")
+id := types.NewRecordID("users", "john-doe")      // users:⟨john-doe⟩ — no escaping needed
+num := types.NewRecordID("users", 42)             // users:42 (int id, not users:⟨42⟩)
+id, err := types.ParseRecordID("users:⟨john-doe⟩") // SurrealQL text form
+admin := types.MustRecordID("users:admin")         // panics on bad input; for constants/tests
 ```
+
+`RecordID.String()` prints the SurrealQL form with SurrealDB's escaping, so it
+round-trips through `ParseRecordID`. Prefer passing the `RecordID` itself as a
+query parameter over formatting it into SQL.
+
+Numbers read into `map[string]any` may come back as any Go numeric type;
+`types.ToInt64`, `types.ToFloat64` and `types.ToUint64` coerce them.
 
 Any SurrealDB type can be set verbatim with the `type:` tag, including literal/enum unions (enforced by the schema):
 
@@ -157,6 +167,10 @@ type Doc struct {
     Attachment types.File `json:"attachment"` // f"bucket:/key"
 }
 db.Create(&Doc{Attachment: types.NewFile("mybucket", "report.pdf")})
+
+// The field is only a pointer; move the bytes with the file helpers.
+surrealdb.PutFile(db, types.NewFile("mybucket", "report.pdf"), pdfBytes)
+files, err := surrealdb.ListFiles(db, "mybucket", &surrealdb.ListFilesOptions{Prefix: "/rep", Limit: 50})
 ```
 
 > `set<T>` is reachable as a schema type, but SurrealDB does not auto-coerce a plain array to a set on write.

@@ -104,12 +104,14 @@ func (Duration) GormDataType() string {
 // All geometry types implement json.Marshaler/Unmarshaler, sql.Scanner and driver.Valuer.
 // The marshal/unmarshal implementations use a type alias to avoid infinite recursion.
 
+// GeometryPoint is a GeoJSON Point (SurrealDB geometry<point>).
 type GeometryPoint struct {
 	Type        string    `json:"type"`
 	Coordinates []float64 `json:"coordinates"`
 }
 
-func NewPoint(lon, lat float64) GeometryPoint {
+// NewGeometryPoint builds a GeometryPoint from lon, lat.
+func NewGeometryPoint(lon, lat float64) GeometryPoint {
 	return GeometryPoint{Type: "Point", Coordinates: []float64{lon, lat}}
 }
 
@@ -126,7 +128,7 @@ func (g *GeometryPoint) UnmarshalJSON(d []byte) error {
 	// Fallback to SurrealDB tuple format: [-0.118092, 51.509865]
 	var arr []float64
 	if err := json.Unmarshal(d, &arr); err == nil && len(arr) == 2 {
-		*g = NewPoint(arr[0], arr[1])
+		*g = NewGeometryPoint(arr[0], arr[1])
 		return nil
 	}
 	// Fallback to SDK format: {"Longitude":-0.118092,"Latitude":51.509865}
@@ -137,16 +139,16 @@ func (g *GeometryPoint) UnmarshalJSON(d []byte) error {
 	if err := json.Unmarshal(d, &sdk); err != nil {
 		return err
 	}
-	*g = NewPoint(sdk.Longitude, sdk.Latitude)
+	*g = NewGeometryPoint(sdk.Longitude, sdk.Latitude)
 	return nil
 }
 func (g *GeometryPoint) Scan(v interface{}) error {
 	switch val := v.(type) {
 	case models.GeometryPoint:
-		*g = NewPoint(val.Longitude, val.Latitude)
+		*g = NewGeometryPoint(val.Longitude, val.Latitude)
 		return nil
 	case *models.GeometryPoint:
-		*g = NewPoint(val.Longitude, val.Latitude)
+		*g = NewGeometryPoint(val.Longitude, val.Latitude)
 		return nil
 	}
 	return scanGeoJSON(v, g)
@@ -156,22 +158,24 @@ func (g GeometryPoint) Value() (driver.Value, error) {
 	return json.Marshal(Alias(g))
 }
 
-type GeometryLine struct {
+// GeometryLineString is a GeoJSON LineString (SurrealDB geometry<line>).
+type GeometryLineString struct {
 	Type        string      `json:"type"`
 	Coordinates [][]float64 `json:"coordinates"`
 }
 
-func NewLineString(coords [][]float64) GeometryLine {
-	return GeometryLine{Type: "LineString", Coordinates: coords}
+// NewGeometryLineString builds a GeometryLineString from [lon, lat] positions.
+func NewGeometryLineString(coords [][]float64) GeometryLineString {
+	return GeometryLineString{Type: "LineString", Coordinates: coords}
 }
 
-func (GeometryLine) GormDataType() string { return "geometry(linestring)" }
-func (g GeometryLine) MarshalJSON() ([]byte, error) {
-	type Alias GeometryLine
+func (GeometryLineString) GormDataType() string { return "geometry(linestring)" }
+func (g GeometryLineString) MarshalJSON() ([]byte, error) {
+	type Alias GeometryLineString
 	return json.Marshal(Alias(g))
 }
-func (g *GeometryLine) UnmarshalJSON(d []byte) error {
-	type Alias GeometryLine
+func (g *GeometryLineString) UnmarshalJSON(d []byte) error {
+	type Alias GeometryLineString
 	if err := json.Unmarshal(d, (*Alias)(g)); err == nil && g.Type != "" {
 		return nil
 	}
@@ -186,39 +190,41 @@ func (g *GeometryLine) UnmarshalJSON(d []byte) error {
 	for i, p := range sdk {
 		coords[i] = []float64{p.Longitude, p.Latitude}
 	}
-	*g = GeometryLine{Type: "LineString", Coordinates: coords}
+	*g = GeometryLineString{Type: "LineString", Coordinates: coords}
 	return nil
 }
-func (g *GeometryLine) Scan(v interface{}) error {
+func (g *GeometryLineString) Scan(v interface{}) error {
 	switch val := v.(type) {
 	case models.GeometryLine:
 		coords := make([][]float64, len(val))
 		for i, p := range val {
 			coords[i] = []float64{p.Longitude, p.Latitude}
 		}
-		*g = GeometryLine{Type: "LineString", Coordinates: coords}
+		*g = GeometryLineString{Type: "LineString", Coordinates: coords}
 		return nil
 	case *models.GeometryLine:
 		coords := make([][]float64, len(*val))
 		for i, p := range *val {
 			coords[i] = []float64{p.Longitude, p.Latitude}
 		}
-		*g = GeometryLine{Type: "LineString", Coordinates: coords}
+		*g = GeometryLineString{Type: "LineString", Coordinates: coords}
 		return nil
 	}
 	return scanGeoJSON(v, g)
 }
-func (g GeometryLine) Value() (driver.Value, error) {
-	type Alias GeometryLine
+func (g GeometryLineString) Value() (driver.Value, error) {
+	type Alias GeometryLineString
 	return json.Marshal(Alias(g))
 }
 
+// GeometryPolygon is a GeoJSON Polygon (SurrealDB geometry<polygon>).
 type GeometryPolygon struct {
 	Type        string        `json:"type"`
 	Coordinates [][][]float64 `json:"coordinates"`
 }
 
-func NewPolygon(coords [][][]float64) GeometryPolygon {
+// NewGeometryPolygon builds a GeometryPolygon from linear rings; the first is the exterior ring.
+func NewGeometryPolygon(coords [][][]float64) GeometryPolygon {
 	return GeometryPolygon{Type: "Polygon", Coordinates: coords}
 }
 
@@ -279,12 +285,14 @@ func (g GeometryPolygon) Value() (driver.Value, error) {
 	return json.Marshal(Alias(g))
 }
 
+// GeometryMultiPoint is a GeoJSON MultiPoint (SurrealDB geometry<multipoint>).
 type GeometryMultiPoint struct {
 	Type        string      `json:"type"`
 	Coordinates [][]float64 `json:"coordinates"`
 }
 
-func NewMultiPoint(coords [][]float64) GeometryMultiPoint {
+// NewGeometryMultiPoint builds a GeometryMultiPoint from [lon, lat] positions.
+func NewGeometryMultiPoint(coords [][]float64) GeometryMultiPoint {
 	return GeometryMultiPoint{Type: "MultiPoint", Coordinates: coords}
 }
 
@@ -336,12 +344,14 @@ func (g GeometryMultiPoint) Value() (driver.Value, error) {
 	return json.Marshal(Alias(g))
 }
 
+// GeometryMultiLineString is a GeoJSON MultiLineString (SurrealDB geometry<multiline>).
 type GeometryMultiLineString struct {
 	Type        string        `json:"type"`
 	Coordinates [][][]float64 `json:"coordinates"`
 }
 
-func NewMultiLineString(coords [][][]float64) GeometryMultiLineString {
+// NewGeometryMultiLineString builds a GeometryMultiLineString from line strings.
+func NewGeometryMultiLineString(coords [][][]float64) GeometryMultiLineString {
 	return GeometryMultiLineString{Type: "MultiLineString", Coordinates: coords}
 }
 
@@ -404,12 +414,14 @@ func (g GeometryMultiLineString) Value() (driver.Value, error) {
 	return json.Marshal(Alias(g))
 }
 
+// GeometryMultiPolygon is a GeoJSON MultiPolygon (SurrealDB geometry<multipolygon>).
 type GeometryMultiPolygon struct {
 	Type        string          `json:"type"`
 	Coordinates [][][][]float64 `json:"coordinates"`
 }
 
-func NewMultiPolygon(coords [][][][]float64) GeometryMultiPolygon {
+// NewGeometryMultiPolygon builds a GeometryMultiPolygon from polygons.
+func NewGeometryMultiPolygon(coords [][][][]float64) GeometryMultiPolygon {
 	return GeometryMultiPolygon{Type: "MultiPolygon", Coordinates: coords}
 }
 
@@ -483,11 +495,13 @@ func (g GeometryMultiPolygon) Value() (driver.Value, error) {
 	return json.Marshal(Alias(g))
 }
 
+// GeometryCollection is a GeoJSON GeometryCollection (SurrealDB geometry<collection>).
 type GeometryCollection struct {
 	Type       string        `json:"type"`
 	Geometries []interface{} `json:"geometries"`
 }
 
+// NewGeometryCollection builds a GeometryCollection from Geometry* values.
 func NewGeometryCollection(geoms []interface{}) GeometryCollection {
 	return GeometryCollection{Type: "GeometryCollection", Geometries: geoms}
 }
@@ -513,7 +527,7 @@ func (g *GeometryCollection) UnmarshalJSON(d []byte) error {
 				Latitude  float64 `json:"Latitude"`
 			}
 			if err := json.Unmarshal(item, &p); err == nil {
-				geoms[i] = NewPoint(p.Longitude, p.Latitude)
+				geoms[i] = NewGeometryPoint(p.Longitude, p.Latitude)
 				continue
 			}
 			// Try array (Line, Polygon, etc.)
@@ -530,7 +544,7 @@ func (g *GeometryCollection) UnmarshalJSON(d []byte) error {
 		if arr, ok := geom.([]interface{}); ok && len(arr) == 2 {
 			if lon, ok1 := arr[0].(float64); ok1 {
 				if lat, ok2 := arr[1].(float64); ok2 {
-					g.Geometries[i] = NewPoint(lon, lat)
+					g.Geometries[i] = NewGeometryPoint(lon, lat)
 				}
 			}
 		}
@@ -544,10 +558,10 @@ func (g *GeometryCollection) Scan(v interface{}) error {
 		for i, item := range val {
 			switch geom := item.(type) {
 			case models.GeometryPoint:
-				p := NewPoint(geom.Longitude, geom.Latitude)
+				p := NewGeometryPoint(geom.Longitude, geom.Latitude)
 				geoms[i] = p
 			case models.GeometryLine:
-				line := GeometryLine{Type: "LineString"}
+				line := GeometryLineString{Type: "LineString"}
 				for _, p := range geom {
 					line.Coordinates = append(line.Coordinates, []float64{p.Longitude, p.Latitude})
 				}

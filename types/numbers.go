@@ -3,7 +3,6 @@ package types
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -176,54 +175,4 @@ func ToUint64(v interface{}) (uint64, error) {
 		}
 		return 0, fmt.Errorf("cannot convert %T to uint64", v)
 	}
-}
-
-// MustFloat64 is like ToFloat64 but panics on error.
-func MustFloat64(v interface{}) float64 {
-	f, err := ToFloat64(v)
-	if err != nil {
-		panic(err)
-	}
-	return f
-}
-
-// MustInt64 is like ToInt64 but panics on error.
-func MustInt64(v interface{}) int64 {
-	i, err := ToInt64(v)
-	if err != nil {
-		panic(err)
-	}
-	return i
-}
-
-// MustUint64 is like ToUint64 but panics on error.
-func MustUint64(v interface{}) uint64 {
-	u, err := ToUint64(v)
-	if err != nil {
-		panic(err)
-	}
-	return u
-}
-
-// IsSurrealNumber reports whether v is a numeric type that SurrealDB may return.
-func IsSurrealNumber(v interface{}) bool {
-	switch v.(type) {
-	case float64, float32, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, json.Number:
-		return true
-	default:
-		return false
-	}
-}
-
-// SafeIntFromFloat64 converts a float64 to int64, checking that the value
-// is within the safe integer range for float64 (±2^53).
-func SafeIntFromFloat64(f float64) (int64, error) {
-	if f < -9007199254740992 || f > 9007199254740992 {
-		return 0, fmt.Errorf("float64 %f exceeds safe integer range", f)
-	}
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, fmt.Errorf("float64 is NaN or Inf")
-	}
-	return int64(f), nil
 }

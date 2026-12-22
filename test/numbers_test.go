@@ -40,9 +40,6 @@ func TestSurrealNumberTypes(t *testing.T) {
 	if age != 42 {
 		t.Errorf("age: expected 42, got %d", age)
 	}
-	if !types.IsSurrealNumber(ageRaw) {
-		t.Errorf("age should be reported as SurrealNumber")
-	}
 
 	// ------------------------------------------------------------------
 	// 2. FLOAT (surrealDB lo marca con sufijo 'f' cuando lo devuelve)
@@ -132,9 +129,6 @@ func TestSurrealNumberTypes(t *testing.T) {
 	}
 	if _, err := types.ToFloat64(nil); err == nil {
 		t.Error("expected error converting nil to float64")
-	}
-	if types.IsSurrealNumber("not a number") {
-		t.Error("expected IsSurrealNumber('not a number') = false")
 	}
 
 	// ------------------------------------------------------------------

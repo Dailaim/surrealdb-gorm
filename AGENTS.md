@@ -47,10 +47,10 @@ converts every custom type to its SDK-native CBOR-tagged counterpart:
 | `types.Decimal` | `*models.Decimal` | Yes |
 | `types.UUID` | `models.UUID` | No (value receiver) |
 | `types.GeometryPoint` | `*models.GeometryPoint` | Yes |
-| `types.GeometryLine` | `*models.GeometryLine` | Yes |
+| `types.GeometryLineString` | `*models.GeometryLine` | Yes |
 | `types.GeometryPolygon` | `*models.GeometryPolygon` | Yes |
 | `types.GeometryMultiPoint` | `*models.GeometryMultiPoint` | Yes |
-| `types.GeometryMultiLine` | `*models.GeometryMultiLine` | Yes |
+| `types.GeometryMultiLineString` | `*models.GeometryMultiLine` | Yes |
 | `types.GeometryMultiPolygon` | `*models.GeometryMultiPolygon` | Yes |
 | `types.GeometryCollection` | `*models.GeometryCollection` | Yes |
 | `[]byte` (Bytes) | `models.Bytes` | No (value) |
@@ -59,8 +59,24 @@ converts every custom type to its SDK-native CBOR-tagged counterpart:
 ### RecordID Parsing
 
 ```go
-id, err := types.ParseRecordID("users:abc")
+id := types.NewRecordID("users", "john-doe")       // structured; string ids need no escaping
+id, err := types.ParseRecordID("users:⟨john-doe⟩") // SurrealQL text form
+id := types.MustRecordID("users:abc")               // panics; constants/tests only
 ```
+
+`ParseRecordID` and `RecordID.String()` follow SurrealQL rules and round-trip:
+`users:42` is an `int64` id, `users:⟨42⟩` a string id, ids with characters
+outside `[A-Za-z0-9_]` are escaped with `⟨…⟩` (backticks also accepted), and an
+unescaped `users:john-doe` is rejected. Never build `type::record("t:id")` /
+`type::thing` strings — pass the `RecordID` as a parameter instead (SurrealDB 4
+rejects `type::record("user:john-doe")`).
+
+Numbers: `types.ToInt64` / `ToFloat64` / `ToUint64` coerce whatever numeric Go
+type a schemaless result holds.
+
+Geometry: every type `types.GeometryX` (GeoJSON name: `Point`, `LineString`,
+`Polygon`, `MultiPoint`, `MultiLineString`, `MultiPolygon`, `Collection`) has
+a constructor `types.NewGeometryX`.
 
 **Rule**: Before sending ANY value to the SDK via `db.Exec`, `db.Raw`, or
 callbacks, pass it through `ToSDKValue`. This is already done in:
