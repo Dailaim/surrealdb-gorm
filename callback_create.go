@@ -281,6 +281,11 @@ func createCallback(db *gorm.DB) {
 		}
 	}
 
+	// Known record ids (primary key set) and OnConflict upserts: upsert.go.
+	if createByRecordID(db) {
+		return
+	}
+
 	if reflectValue.Kind() == reflect.Slice || reflectValue.Kind() == reflect.Array {
 		table := sdkModels.Table(db.Statement.Table)
 

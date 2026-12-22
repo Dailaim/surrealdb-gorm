@@ -74,6 +74,13 @@ unescaped `users:john-doe` is rejected. Never build `type::record("t:id")` /
 `type::thing` strings — pass the `RecordID` as a parameter instead (SurrealDB 4
 rejects `type::record("user:john-doe")`).
 
+Primary key → record id (`record_key.go`): a RecordID PK is the record id; any
+other PK value `v` is stored at `table:v` (ints as int64, so a future uint PK maps
+to `table:1`), a composite PK at `table:[a, b]`. Update/Delete/Save/OnConflict
+address records by that id (`UPDATE $id`, `DELETE $id`, `INSERT ... ON DUPLICATE
+KEY UPDATE` in `upsert.go`); reads/`WHERE id = v` on non-RecordID `id` keys are
+not mapped yet.
+
 Numbers: `types.ToInt64` / `ToFloat64` / `ToUint64` coerce whatever numeric Go
 type a schemaless result holds.
 

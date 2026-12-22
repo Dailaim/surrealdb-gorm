@@ -123,6 +123,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CBOR tag 0 (a datetime as text) is not accepted`.
 - **`types.File` read back empty with SDK v2.** The SDK decodes tag 55 into
   `models.File`; `File.Scan`/`UnmarshalJSON` now accept it.
+- **Primary keys that are not a `RecordID` are now the record id.** A model
+  with `Code string \`gorm:"primaryKey"\`` is stored at `table:⟨code⟩`, an
+  integer key at `table:N`, a composite key at the array id `table:[a, b]`
+  (the key columns are still written as fields, so `Where("code = ?")` works).
+  Before, such records got random ids: OnConflict/`Save` upserts inserted
+  duplicates, updates keyed by them sent `UPDATE t SET ... WHERE ` with
+  nothing after it, and `db.Delete(&v)` deleted **every row of the table**.
+  Records written by v1 under random ids are not found by key-based
+  `Save`/`Update`/`Delete`; re-key them (or query them by field) when upgrading.
+- **`Delete` of a value or a slice deleted the whole table** unless the model
+  embedded `models.BaseModel`; `db.Delete(&[]T{a, b})` deleted every row and
+  `db.Where(cond).Delete(&v)` ignored `cond`. Deletes now address the records
+  by id together with the conditions, report the exact `RowsAffected`, and
+  soft deletes skip records that are already deleted.
+- **Global `Update`/`Delete` now return `gorm.ErrMissingWhereClause`** (GORM's
+  guard) instead of touching every record; use
+  `db.Session(&gorm.Session{AllowGlobalUpdate: true})` or a condition.
+- **`Create` with a preset `RecordID` did nothing** (it sent an `UPDATE` of a
+  record that does not exist). It now creates the record, and fails if it
+  exists.
+- **Upserts.** `Clauses(clause.OnConflict{...}).Create(...)` was ignored. It
+  is now `INSERT INTO t $rows` with `IGNORE` for `DoNothing` and
+  `ON DUPLICATE KEY UPDATE` for `UpdateAll`/`DoUpdates` (`excluded.col` →
+  `$input.col`), conflicts being on the record id. `Save` of a value whose
+  record does not exist yet creates it (GORM retries such a `Save` as an
+  `UpdateAll` upsert), and `Save` of a slice refreshes `UpdatedAt`.
+- **`Preload(clause.Associations)` was a parse error** (`FETCH ~~~as~~~`). The
+  placeholder is now expanded to the model's relationships, also when nested
+  (`Preload("Orders." + clause.Associations)`).
+- **`Update`s skipped neither soft-deleted records nor `DryRun`.** Updates of a
+  `types.DeletedAt` model now leave soft-deleted records alone unless
+  `Unscoped`, and `DryRun` updates/deletes build the statement without running
+  it. Updates of a value with a primary key go straight to its record
+  (`UPDATE $id SET ...`).
+- **`db.Model(...).Row()/Rows()` sent SQL, not SurrealQL**: table-qualified
+  columns (struct conditions), `<>`, `OFFSET` and `count(*)` failed. They get
+  the same translations as `Find`.
 
 ## [1.5.1] - Unreleased
 
