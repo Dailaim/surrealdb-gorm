@@ -36,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DialectorOf(db)` returns the `*Dialector` behind a `*gorm.DB`, replacing
   `db.Dialector.(*surrealdb.Dialector)`. Both panic with a clear message if `db`
   was not opened with this driver.
+- **Live queries have one API: `surrealdb.Live(db, table, surrealdb.LiveOptions{Diff: ...})`**
+  returning a `*LiveQuery` with `ID()`, `Notifications()` and `Close()`.
+  Removed `LiveSelect`, `LiveNotifications`, `KillLiveQuery`,
+  `CloseLiveNotifications`, `NewLiveQuery` and the old `LiveQuery` fields and
+  `Kill` method. Notifications are now `surrealdb.LiveNotification`
+  (`Action` of type `LiveAction`: `LiveCreate`/`LiveUpdate`/`LiveDelete`/`LiveKilled`,
+  `Result map[string]any`, `Patch` in diff mode, `Decode(&v)`), so the SDK's
+  `connection` package is no longer needed. `Close` is idempotent and kills the
+  query on the server; cancelling the context from `db.WithContext(ctx)` does
+  the same.
 
 ### Changed
 

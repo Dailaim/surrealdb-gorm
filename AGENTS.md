@@ -203,15 +203,22 @@ or raw queries instead of GORM Preload.
 ## Live Queries (Real-Time Subscriptions)
 
 ```go
-live, err := surrealdb.NewLiveQuery(db, "users", false)
-notifications, err := live.Notifications()
-// ... read from channel ...
-live.Kill()
+live, err := surrealdb.Live(db.WithContext(ctx), "users", surrealdb.LiveOptions{Diff: false})
+defer live.Close()
+for n := range live.Notifications() { // surrealdb.LiveNotification
+    // n.Action: LiveCreate / LiveUpdate / LiveDelete / LiveKilled
+    // n.Result: map[string]any (nil in diff mode; n.Patch has the ops)
+    var u User
+    _ = n.Decode(&u)
+}
 ```
 
-- `LiveSelect` returns a live query UUID (string)
-- `LiveNotifications` returns a `<-chan connection.Notification`
-- `KillLiveQuery` terminates the subscription
+- `Live` is the only entry point; it returns a `*LiveQuery` (`ID()`,
+  `Notifications()`, `Close()`). Callers never import the SDK's `connection` package.
+- `Close` is idempotent and sends `KILL` to the server. Cancelling the context
+  from `db.WithContext(ctx)` does the same and closes the channel.
+- The channel also closes after a `LiveKilled` notification (server ended the
+  query) or when the connection closes; `Close` then does not send `KILL`.
 - Only works with WebSocket connections (not HTTP)
 - Raw `LIVE SELECT` via GORM `db.Raw(...).Scan(...)` is NOT supported because
 the driver returns the live ID via a different mechanism
@@ -331,7 +338,7 @@ m.SetTableSchemaFull("users")
 | `alter.go` | `AlterTable`, `AlterField`, `DropField`, `RenameField` (recreate+copy), `RenameTableTo`, changefeed |
 | `analyzer.go` | `DefineAnalyzer`, pre-built analyzer helpers |
 | `event.go` | `DefineEvent`, `RemoveEvent`, convenience helpers |
-| `live.go` | `LiveSelect`, `LiveNotifications`, `KillLiveQuery` |
+| `live.go` | `Live`, `LiveQuery`, `LiveNotification`, `LiveAction`, `LiveOptions` |
 | `types/types.go` | Geometry, Duration, Bytes, Regex, DateTime, Decimal, UUID, RecordID |
 | `types/file.go` | `File` (v3 file pointer, CBOR tag 55) |
 | `types/sdk.go` | `ToSDKValue()` mapping custom types → SDK CBOR types |
