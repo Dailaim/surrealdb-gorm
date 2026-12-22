@@ -75,7 +75,31 @@ WebSocket connections auto-reconnect on transient drops and replay the SignIn to
 
 ### Errors
 
-Query failures are wrapped in `*surrealdb.Error` (inspect with `errors.As`):
+Match the kind of failure with `errors.Is` and the sentinel errors (don't match message text):
+
+```go
+err := db.Create(&user).Error
+switch {
+case errors.Is(err, surrealdb.ErrUniqueViolation):
+    // email already taken
+case errors.Is(err, surrealdb.ErrTransactionConflict):
+    // retry the transaction
+}
+```
+
+| Sentinel | When | SurrealDB message (v3.3 and v4.0) |
+|----------|------|-----------------------------------|
+| `surrealdb.ErrUniqueViolation` | write collides with a `UNIQUE` index | ``Database index `idx` already contains ...`` |
+| `surrealdb.ErrRecordExists` | `CREATE`/`INSERT` of an id that already exists | ``Database record `t:1` already exists`` |
+| `surrealdb.ErrSchemaViolation` | type coercion, `ASSERT`, `READONLY`, unknown field on `SCHEMAFULL` | ``Couldn't coerce value for field ...``, `... but field must conform to ...` |
+| `surrealdb.ErrParse` | invalid SurrealQL | `Parse error: ...` |
+| `surrealdb.ErrPermission` | user lacks the role for the statement | `IAM error: Not enough permissions ...` |
+| `surrealdb.ErrTransactionConflict` | concurrent transaction won; safe to retry | `Transaction conflict: ... can be retried` |
+| `gorm.ErrRecordNotFound` | `First`/`Take`/`Last` found no row | — |
+
+Table `PERMISSIONS` clauses never raise `ErrPermission`: SurrealDB silently filters the records instead.
+
+Every query failure is a `*surrealdb.Error`; use `errors.As` for the details:
 
 ```go
 var serr *surrealdb.Error
@@ -454,7 +478,7 @@ connection.go       Auto-reconnecting WebSocket connection (rews)
 dialector.go        Dialector, DataTypeOf, edge table registry
 driver.go           ConnPool, ExecContext, BeginTx, SQL rewrites
 executor.go         Query execution, tx routing, logging, parameter serialization
-errors.go           Typed *surrealdb.Error
+errors.go           Typed *surrealdb.Error + sentinels (errors.Is)
 sqldriver.go        database/sql/driver layer → real *sql.Rows
 callback_create.go  GORM CREATE → SurrealDB Create/InsertRelation/Relate
 callback_update.go  GORM UPDATE → SurrealDB MERGE/UPDATE

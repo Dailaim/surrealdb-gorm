@@ -31,10 +31,16 @@ func txFromStatement(db *gorm.DB) (*SurrealTx, bool) {
 // bulk inserts, soft-deletes) participates in db.Transaction(...) and gets
 // read-your-own-writes, instead of silently escaping to the shared connection.
 func execTxQuery(db *gorm.DB, d *Dialector, sql string, params map[string]interface{}) (*[]surrealdb.QueryResult[interface{}], error) {
+	var (
+		res *[]surrealdb.QueryResult[interface{}]
+		err error
+	)
 	if txConn, ok := txFromStatement(db); ok {
-		return surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
+		res, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
+	} else {
+		res, err = surrealdb.Query[interface{}](db.Statement.Context, d.Conn, sql, params)
 	}
-	return surrealdb.Query[interface{}](db.Statement.Context, d.Conn, sql, params)
+	return res, wrapError("query", sql, err)
 }
 
 func executeSQL(db *gorm.DB) {

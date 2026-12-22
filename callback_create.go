@@ -334,7 +334,7 @@ func CreateCallback(db *gorm.DB) {
 			created, err = surrealdb.Insert[interface{}](db.Statement.Context, dialector.Conn, table, objects)
 		}
 		if err != nil {
-			db.AddError(err)
+			db.AddError(wrapError("insert", "", err))
 			return
 		}
 		// Write server-assigned fields (ids, timestamps) back into each element.
@@ -419,7 +419,7 @@ func CreateCallback(db *gorm.DB) {
 		}
 
 		if err != nil {
-			db.AddError(err)
+			db.AddError(wrapError("create", "", err))
 			return
 		}
 
