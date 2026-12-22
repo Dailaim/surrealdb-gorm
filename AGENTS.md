@@ -1,7 +1,10 @@
 # AGENTS.md — SurrealDB GORM Driver
 
-> This file is for AI coding agents. It contains architectural decisions,
-> conventions, and critical context that is NOT in README.md.
+> This file is for AI coding agents working on the driver itself. It contains
+> architectural decisions, conventions, and critical context that is NOT in
+> README.md. For *using* the driver, the short reference is [`llms.txt`](./llms.txt)
+> (one right way per task, do/don't list); the package overview with runnable
+> examples is `doc.go` + `example_test.go` (pkg.go.dev).
 
 ## Project Overview
 
@@ -37,8 +40,8 @@ The SDK uses CBOR, not JSON, for the wire protocol. Passing a raw
 Expected datetime but found {...}
 ```
 
-**Solution**: `types/sdk.go` contains `ToSDKValue(v any) (any, error)` which
-converts every custom type to its SDK-native CBOR-tagged counterpart:
+**Solution**: `types/sdk.go` contains `ToSDKValue(v interface{}) interface{}` which
+converts (recursively, through maps and slices) every custom type to its SDK-native CBOR-tagged counterpart:
 
 | Custom Type | SDK CBOR Type | Pointer? |
 |-------------|---------------|----------|
@@ -131,7 +134,6 @@ Every public entry point takes `*gorm.DB`; the context comes from `db.WithContex
 
 - Tables are created with `DEFINE TABLE ... SCHEMALESS` by default
 - If a model implements `models.SchemaFull` (method `SchemaFull() bool` returning `true`), the table is created as `SCHEMAFULL`
-- Edge tables use `DEFINE TABLE ... TYPE RELATION FROM in_table TO out_table` (native SurrealDB syntax, not separate `DEFINE FIELD in/out`)
 - Edge tables use `DEFINE TABLE ... TYPE RELATION FROM in_table TO out_table`
   (native SurrealDB syntax, not separate `DEFINE FIELD in/out`)
 
@@ -163,10 +165,10 @@ Every public entry point takes `*gorm.DB`; the context comes from `db.WithContex
 - `Link[T]` → `record<table_of_T>`
 - `SliceLink[T]` → `array<record<table_of_T>>`
 
-Table name is derived via reflection on the generic type parameter `T` using
-`GormDataType()`. `SliceLink[T].GormDataType()` calls `Link[T].GormDataType()`
-which uses `reflect.TypeFor[Link[T]]().Elem().FieldByName("To")` to find the
-underlying record type and extract its table name.
+The table name comes from `Link[T].GormDataType()`: `T`'s `TableName()` method
+if it has one, otherwise GORM's default `NamingStrategy` on the type name (a
+custom `gorm.Config.NamingStrategy` is not consulted). `SliceLink[T]` wraps it in
+`array<...>`.
 
 ---
 
@@ -184,7 +186,7 @@ type Wishes struct {
 - `models.Edge[T, U]` provides `ID`, `In`, `Out`, `InTableName()`, `OutTableName()`
 - Its fields are **flattened** into the parent table (no nested `edge` blob) because `Edge` does **not** implement `driver.Valuer` / `sql.Scanner`
 - **Do NOT mix with `models.BaseModel`** — `Edge` already has its own `ID`; embedding both would create duplicate ID fields.
-- Use `models.EdgeBaseModel[T, U]` when you need timestamps + soft-delete on an edge:
+- Use `models.EdgeBaseModel[T, U]` (instead of `Edge`, still without `BaseModel`) when you need timestamps + soft-delete on an edge:
   ```go
   type Wishes struct {
       models.EdgeBaseModel[Person, Product]  // ID, In, Out, CreatedAt, UpdatedAt, DeletedAt
@@ -204,7 +206,9 @@ distinguish edge tables from regular tables
 surrealdb.Relate(db, personID, "wishes", productID, map[string]any{"since": time.Now()})
 ```
 
-Generates: `RELATE person:1 WISHES product:2 SET since = <datetime>`
+Runs the SDK `relate` RPC (`person:1->wishes->product:2` with `since` as content)
+inside the open `db.Transaction` if `db` is the tx handle. `db.Create(&edge)` on
+an edge model instead emits `RELATE in -> table -> out SET ...` (`callback_create.go`).
 
 ### Fetch (Preload)
 
@@ -238,6 +242,21 @@ for n := range live.Notifications() { // surrealdb.LiveNotification
 - Only works with WebSocket connections (not HTTP)
 - Raw `LIVE SELECT` via GORM `db.Raw(...).Scan(...)` is NOT supported because
 the driver returns the live ID via a different mechanism
+
+---
+
+## Transactions
+
+Two supported ways; there is no third (do not send `BEGIN`/`COMMIT` through
+`db.Exec`):
+
+- `db.Transaction(func(tx *gorm.DB) error { ... })` — native interactive
+  transaction on the WebSocket (`Dialector.BeginTx`, SurrealDB v3+). GORM calls
+  on `tx` and `Relate(tx, ...)` run inside it (read-your-own-writes); a commit
+  conflict is `ErrTransactionConflict` and is safe to retry.
+- `surrealdb.Transaction(db, func(tx *surrealdb.Tx) error { tx.Exec(q, params); return tx.Err() })`
+  — collects raw SurrealQL and sends one `BEGIN TRANSACTION; ...; COMMIT TRANSACTION;`
+  query; `$name` params are namespaced per statement.
 
 ---
 
@@ -360,12 +379,22 @@ m.SetTableSchemaFull("users")
 | `types/sdk.go` | `ToSDKValue()` mapping custom types → SDK CBOR types |
 | `types/link.go` | `Link[T]` with `GormDataType()` inferring `record<T>` |
 | `types/slice-link.go` | `SliceLink[T]` with array inference |
-| `models/base.go` | `BaseModel`, `EdgeBaseModel[T,U]`, `NewEdgeBaseModel[T,U]()` |
-| `models/base.go` | `BaseModel` with ID, timestamps, soft-delete |
+| `models/base.go` | `BaseModel` (ID, timestamps, soft delete), `EdgeBaseModel[T,U]`, `NewEdgeBaseModel[T,U]()` |
 | `models/schemas.go` | `SchemaFull` interface (opt-in to SCHEMAFULL) |
 | `models/relation.go` | `Edge[T,U]`, `EdgeRelation`, `NewEdge[T,U]` constructor |
-| `clauses/` | SurrealDB-specific GORM clauses (FETCH, RELATE, etc.) |
-| `test/` | Full test suite |
+| `clauses/` | SurrealDB-specific GORM clauses: `Fetch` (FETCH) and `GraphSelect` (graph traversal in the SELECT list) |
+| `test/` | Integration test suite (needs a server) |
+| `doc.go`, `*/doc.go` | Package docs shown on pkg.go.dev |
+| `example_test.go`, `types/example_test.go` | Runnable `Example*` functions (root ones compile only — they need a server; `types` ones run with `// Output:`) |
+| `llms.txt` | Usage guide for AI assistants (llmstxt.org format) |
+| `docs/reference/` | Copied SurrealDB docs (SurrealQL, Go SDK, data models). Has its own `go.mod`, so it is excluded from the published module zip; read it for SurrealQL syntax questions |
+
+### Keeping docs in sync
+
+A change to an exported symbol must update, in the same commit: its doc
+comment, `README.md` snippets, `llms.txt`, the examples, this file, and the
+`CHANGELOG.md` entry. `go vet ./...` compiles the examples, so a rename that
+misses one fails the build.
 
 ---
 
@@ -419,7 +448,7 @@ err := surrealdb.CreateMany(db, &users)
 - **Do NOT pass raw `time.Time` / `time.Duration` to the SDK**: Always use
   `ToSDKValue`.
 - **Do NOT hardcode `READONLY` on `created_at` / `id`**: Use `gorm:"readonly"` tag.
-- **Do NOT use `models.Schemaless`, `models.Schemafull`, `models.EdgeSchemaless`, or `models.EdgeSchemafull`**: These structs have been removed. Use `models.BaseModel` if you need ID/timestamps, `models.SchemaFull` if you want `SCHEMAFULL`, and compose `models.BaseModel` + `models.Edge[T,U]` for edges.
+- **Do NOT use `models.Schemaless`, `models.Schemafull`, `models.EdgeSchemaless`, or `models.EdgeSchemafull`**: These structs have been removed. Use `models.BaseModel` for nodes, implement `models.SchemaFull` for `SCHEMAFULL`, and embed `models.Edge[T,U]` or `models.EdgeBaseModel[T,U]` (never together with `BaseModel`) for edges.
 - **Do NOT use `TABLE` keyword after `ON` in `ALTER FIELD`**: Correct syntax is
   `ALTER FIELD IF EXISTS name ON table ...`, NOT `ON TABLE table`.
 - **Do NOT create events that UPDATE the same table without a `WHEN` guard**:
@@ -454,4 +483,4 @@ error. `The table 'x' does not exist` and `THROW` are unclassified. Tests:
 
 ---
 
-Last updated: 2026-07-02
+Last updated: 2026-12-22

@@ -8,6 +8,8 @@ import (
 	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
+// EdgeIdentifiable is an optional interface for edges that expose their In/Out
+// links. The driver does not use it.
 type EdgeIdentifiable[T any, U any] interface {
 	ConnectionOut() *types.Link[T]
 	ConnectionIn() *types.Link[U]
@@ -20,8 +22,10 @@ type EdgeRelation interface {
 	EdgeOut() *types.RecordID
 }
 
-// Edge is the base embedded type for SurrealDB graph edge models.
-// Embed it in your own struct together with BaseModel if you need IDs / timestamps.
+// Edge is the base embedded type for SurrealDB graph edge models: it provides
+// the edge ID and its In and Out links. Do not also embed BaseModel (both
+// define ID); embed EdgeBaseModel instead when you need timestamps and soft
+// delete.
 //
 // # Extra fields and Association.Append
 //

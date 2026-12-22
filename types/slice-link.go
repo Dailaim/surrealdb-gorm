@@ -9,7 +9,8 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// SliceLink ayuda a GORM a entender que esto no es una relación, sino un array de links
+// SliceLink is an array<record<T>> field: a list of links stored in the record
+// itself (not a GORM association).
 type SliceLink[T any] []Link[T]
 
 // Value implementa driver.Valuer
@@ -74,7 +75,7 @@ func (s SliceLink[T]) MarshalJSON() ([]byte, error) {
 
 // GormDataType returns the GORM data type for this slice of links.
 // It tries to discover the target table for T (via TableName() or reflection)
-// and returns array<record<tabla>> so that SurrealDB knows the exact reference.
+// and returns array<record<table>> so that SurrealDB knows the exact reference.
 func (SliceLink[T]) GormDataType() string {
 	var zero T
 	v := reflect.ValueOf(&zero).Elem()

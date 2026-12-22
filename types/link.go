@@ -10,17 +10,21 @@ import (
 	"gorm.io/gorm/schema"
 )
 
+// Identifiable is implemented by models that expose their record id
+// (models.BaseModel does); Link uses it to fill Link.ID from a fetched record.
 type Identifiable interface {
 	GetID() *RecordID
 }
 
-// Link es un tipo inteligente que maneja tanto el ID como el objeto expandido
+// Link is a record<T> reference to a record of T. ID is the linked record id
+// (set it to write the link); Data holds the linked record once it is fetched
+// (db.Preload("Field") or a clauses.Fetch), and is nil otherwise.
 type Link[T any] struct {
 	ID   *RecordID
 	Data *T
 }
 
-// UnmarshalJSON es la magia: decide si vino un string o un objeto
+// UnmarshalJSON accepts either a record id or a fetched record object.
 func (l *Link[T]) UnmarshalJSON(data []byte) error {
 	// 1. Caso FETCH: Intentamos desserializar el objeto completo (T)
 	// Si el primer caracter es '{', es un objeto
@@ -104,8 +108,8 @@ func (l *Link[T]) Scan(value interface{}) error {
 	return l.ID.parseInto(string(data))
 }
 
-// Value implementa driver.Valuer (Escritura hacia la BD)
-// Cuando guardas la Persona, solo quieres guardar el ID del libro, no todo el objeto anidado
+// Value implements driver.Valuer: only the linked record id is written, never
+// the nested Data.
 func (l Link[T]) Value() (driver.Value, error) {
 	if l.ID != nil {
 		return l.ID, nil
@@ -130,10 +134,8 @@ func (l Link[T]) Value() (driver.Value, error) {
 	return nil, nil
 }
 
-// MarshalJSON (Para tu API):
-// Esto hace que cuando hagas json.Marshal(persona), el campo "book"
-// no se vea como {"ID": "...", "Data": ...}, sino que devuelva directamente
-// el objeto o el string, haciéndolo transparente para el frontend.
+// MarshalJSON encodes the link as the fetched record when Data is set, and as
+// the record id otherwise (not as {"ID": ..., "Data": ...}).
 func (l Link[T]) MarshalJSON() ([]byte, error) {
 	if l.Data != nil {
 		return json.Marshal(l.Data) // Devuelve el objeto completo
@@ -154,7 +156,7 @@ func (l Link[T]) MarshalCBOR() ([]byte, error) {
 
 // GormDataType returns the SurrealDB record type for this Link.
 // It tries to discover the target table for T (via TableName() or reflection)
-// and returns record<tabla> so that SurrealDB knows the exact reference.
+// and returns record<table> so that SurrealDB knows the exact reference.
 func (Link[T]) GormDataType() string {
 	var zero T
 	v := reflect.ValueOf(&zero).Elem()

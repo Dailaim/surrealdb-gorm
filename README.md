@@ -10,45 +10,104 @@ A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapp
 
 ---
 
-## Installation
+## Quick Start
 
 ```bash
 go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0
+docker compose up -d   # SurrealDB v4.0.2 at ws://localhost:8000 (root/root)
 ```
 
-**Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x, WebSocket endpoint. SDK: `surrealdb.go/v2` v2.0.1.
-
----
-
-## Quick Start
-
 ```go
+package main
+
 import (
+    "fmt"
+    "log"
+
     surrealdb "github.com/dailaim/surrealdb-gorm/v2"
     "github.com/dailaim/surrealdb-gorm/v2/models"
     "gorm.io/gorm"
 )
 
 type User struct {
-    models.BaseModel
-    Name  string `json:"name"`
-    Email string `json:"email" gorm:"uniqueIndex"`
+    models.BaseModel        // ID *types.RecordID, CreatedAt, UpdatedAt, DeletedAt
+    Name             string `json:"name"`
+    Email            string `json:"email" gorm:"uniqueIndex"`
 }
 
 func main() {
     dsn := "ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root"
     db, err := gorm.Open(surrealdb.Open(dsn), &gorm.Config{})
     if err != nil {
-        panic(err)
+        log.Fatal(err)
+    }
+    if err := db.AutoMigrate(&User{}); err != nil { // DEFINE TABLE users ...
+        log.Fatal(err)
     }
 
-    db.AutoMigrate(&User{})
-
     user := User{Name: "Alice", Email: "alice@example.com"}
-    db.Create(&user)
-    fmt.Println(user.ID) // users:abc123
+    if err := db.Create(&user).Error; err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(user.ID) // users:8tc3a1x7qd9m2k0vbz5e
+
+    var found User
+    db.First(&found, "id = ?", user.ID)
+
+    var all []User
+    db.Order("name").Find(&all) // no implicit order without ORDER BY
 }
 ```
+
+Everything else is regular GORM plus a few helpers (`Relate`, `Live`,
+`MigratorOf`, the file functions) for SurrealDB-only features. The
+[package docs](https://pkg.go.dev/github.com/dailaim/surrealdb-gorm/v2) have an
+overview and runnable examples; [`llms.txt`](./llms.txt) is a compact guide for
+AI coding assistants.
+
+**Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x, WebSocket endpoint. SDK: `surrealdb.go/v2` v2.0.1.
+
+---
+
+## Upgrading from v1
+
+v2 is a new major version: the module path gains `/v2` and a few APIs were
+renamed or removed (full list in [CHANGELOG.md](./CHANGELOG.md#200---unreleased)).
+v1.x keeps working for SurrealDB < 3.3 at the old path.
+
+1. `go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0` and replace every import
+   `github.com/dailaim/surrealdb-gorm` → `github.com/dailaim/surrealdb-gorm/v2`
+   (`/models`, `/types`, `/clauses` too).
+2. Run SurrealDB v3.3+ or v4.x (v2.x and v3.1/v3.2 servers are not supported).
+3. Replace the removed/renamed symbols:
+
+| v1 | v2 |
+|----|----|
+| `Relate(ctx, d *Dialector, "person:1", "wishes", "product:2", data)` | `Relate(db.WithContext(ctx), personID, "wishes", productID, data)` with `*types.RecordID` ids; `data` may be nil |
+| `LiveSelect`, `LiveNotifications`, `KillLiveQuery`, `CloseLiveNotifications`, `NewLiveQuery`, `LiveQuery.Kill` | `Live(db, table, LiveOptions{Diff: ...})` → `*LiveQuery` with `ID()`, `Notifications()` (`LiveNotification`), `Close()` |
+| `db.Migrator().(surrealdb.Migrator)` / `surrealdb.Migrator{Migrator: ...}` | `surrealdb.MigratorOf(db)` |
+| `db.Dialector.(*surrealdb.Dialector)` | `surrealdb.DialectorOf(db)` |
+| `(*types.RecordID).StringToRecordID(s)` | `types.ParseRecordID(s)` or `types.NewRecordID(table, id)` |
+| `types.NewPoint`, `NewLineString`, `NewPolygon`, `NewMultiPoint`, `NewMultiLineString`, `NewMultiPolygon`; type `GeometryLine` | `types.NewGeometryPoint`, `NewGeometryLineString`, `NewGeometryPolygon`, `NewGeometryMultiPoint`, `NewGeometryMultiLineString`, `NewGeometryMultiPolygon`; type `GeometryLineString` |
+| `types.MustFloat64`, `MustInt64`, `MustUint64`, `SafeIntFromFloat64`, `IsSurrealNumber`, `SurrealMapToStruct` | `types.ToFloat64`, `ToInt64`, `ToUint64` (return an error); the others are gone/internal |
+| `ListFiles(db, bucket, map[string]interface{}{...})` | `ListFiles(db, bucket, &surrealdb.ListFilesOptions{Prefix, Start, Limit})` |
+| `RegisterCallbacks`, `CreateCallback`, `QueryCallback`, ... | nothing: registered automatically by `gorm.Open` |
+| `SurrealTx`, `DriverResult` | `db.Transaction(...)` / `surrealdb.Transaction(...)`; `sql.Result` |
+| matching error text (`strings.Contains(err.Error(), "already contains")`) | `errors.Is(err, surrealdb.ErrUniqueViolation)` and the other sentinels |
+
+Behavior changes to check:
+
+- `RecordID.String()` / JSON now escape like SurrealDB (`users:⟨john-doe⟩`,
+  `article:⟨10⟩` for a string id, `article:10` for an int id), and
+  `ParseRecordID("users:john-doe")` is an error (escape it or use `NewRecordID`).
+- Errors from `Create`, `CreateMany`, `Delete`, commit and `Transaction` are
+  `*surrealdb.Error`, prefixed `surrealdb <op>: `.
+- `class:MTREE` indexes fail in `AutoMigrate` (use `class:HNSW`);
+  `class:FULLTEXT` emits `FULLTEXT ANALYZER <name> BM25`.
+
+---
+
+## Connecting
 
 ### DSN Format
 
@@ -156,7 +215,7 @@ The `types` package provides SurrealDB-native Go types that serialize correctly 
 | `types.Duration` | `duration` | SurrealDB duration |
 | `types.GeometryPoint` | `geometry` | GeoJSON point |
 
-Also available: `types.Duration`, `types.Bytes`, `types.Regex`, and the geometry family — each type `GeometryX` has a constructor `NewGeometryX` (`NewGeometryPoint(lon, lat)`, `NewGeometryLineString`, `NewGeometryPolygon`, `NewGeometryMultiPoint`, `NewGeometryMultiLineString`, `NewGeometryMultiPolygon`, `NewGeometryCollection`).
+Also available: `types.Bytes`, `types.Regex`, and the geometry family — each type `GeometryX` has a constructor `NewGeometryX` (`NewGeometryPoint(lon, lat)`, `NewGeometryLineString`, `NewGeometryPolygon`, `NewGeometryMultiPoint`, `NewGeometryMultiLineString`, `NewGeometryMultiPolygon`, `NewGeometryCollection`).
 
 ```go
 import "github.com/dailaim/surrealdb-gorm/v2/types"
@@ -183,17 +242,19 @@ type Ticket struct {
 }
 ```
 
-The v3 **`file`** type is supported via `types.File` (`f"bucket:/key"`, CBOR tag 55); the server needs the experimental files feature.
+The **`file`** type is supported via `types.File` (`f"bucket:/key"`, CBOR tag 55). Files are stable in SurrealDB 4.x; on 3.x the server needs `--allow-experimental files`.
 
 ```go
 type Doc struct {
     models.BaseModel
     Attachment types.File `json:"attachment"` // f"bucket:/key"
 }
+surrealdb.MigratorOf(db).DefineBucket("mybucket", "memory") // v4 requires a backend
 db.Create(&Doc{Attachment: types.NewFile("mybucket", "report.pdf")})
 
 // The field is only a pointer; move the bytes with the file helpers.
-surrealdb.PutFile(db, types.NewFile("mybucket", "report.pdf"), pdfBytes)
+err := surrealdb.PutFile(db, types.NewFile("mybucket", "report.pdf"), pdfBytes)
+data, err := surrealdb.GetFile(db, types.NewFile("mybucket", "report.pdf"))
 files, err := surrealdb.ListFiles(db, "mybucket", &surrealdb.ListFilesOptions{Prefix: "/rep", Limit: 50})
 ```
 
@@ -201,32 +262,92 @@ files, err := surrealdb.ListFiles(db, "mybucket", &surrealdb.ListFilesOptions{Pr
 
 ---
 
+## Record Links
+
+A `types.Link[T]` field is a `record<T>` reference stored in the record;
+`types.SliceLink[T]` is `array<record<T>>`. Write the link by setting its `ID`;
+`Preload` turns into a SurrealDB `FETCH` and fills `Data`:
+
+```go
+type Author struct {
+    models.BaseModel
+    Name string `json:"name"`
+}
+
+type Post struct {
+    models.BaseModel
+    Title  string             `json:"title"`
+    Author types.Link[Author] `json:"author"` // record<authors>
+}
+
+db.AutoMigrate(&Author{}, &Post{})
+ann := Author{Name: "Ann"}
+db.Create(&ann)
+db.Create(&Post{Title: "Hello", Author: types.Link[Author]{ID: ann.ID}})
+
+var post Post
+db.Preload("Author").First(&post, "title = ?", "Hello") // ... FETCH author
+fmt.Println(post.Author.Data.Name) // Ann
+```
+
+---
+
 ## Graph Relations (Edges)
 
-SurrealDB models graph edges as first-class tables. Use `models.Edge[In, Out]`:
+SurrealDB models graph edges as first-class tables. An edge model embeds
+`models.EdgeBaseModel[In, Out]` (ID, In, Out, timestamps, soft delete) or
+`models.Edge[In, Out]` (ID, In, Out only) — never together with `BaseModel`.
+`AutoMigrate` defines it as `TYPE RELATION FROM <in> TO <out>`.
 
 ```go
 type Follows struct {
-    models.EdgeBaseModel[User, User]  // ID, In, Out + timestamps + soft-delete
+    models.EdgeBaseModel[User, User]
     Since time.Time `json:"since"`
 }
 
-// Create a graph edge
-err := db.AutoMigrate(&Follows{})
+err := db.AutoMigrate(&User{}, &Follows{})
 
-// Relate two nodes (data may be nil). Context comes from db.WithContext(ctx);
+// Typed: db.Create with the edge struct (extra fields included).
+err = db.Create(&Follows{
+    EdgeBaseModel: models.NewEdgeBaseModel[User, User](alice.ID, bob.ID),
+    Since:         time.Now(),
+}).Error
+
+// Direct: RELATE (data may be nil). Context comes from db.WithContext(ctx);
 // pass the tx inside db.Transaction(...) to create the edge in that transaction.
 edge, err := surrealdb.Relate(db.WithContext(ctx), alice.ID, "follows", bob.ID,
     map[string]any{"since": time.Now()})
 ```
 
-### FETCH (Preload)
+### Many-to-many through an edge (Preload)
 
 ```go
-// GORM Preload translates to SurrealDB FETCH
-var user User
-db.Preload("Follows").First(&user, "users:alice")
+type Buyer struct {
+    models.BaseModel
+    Name     string
+    Products []Product `gorm:"many2many:wishlists;joinForeignKey:in;joinReferences:out"`
+}
+
+type Product struct {
+    models.BaseModel
+    Name string
+}
+
+type Wishlist struct { // the edge table "wishlists"
+    models.Edge[Buyer, Product]
+    Note string
+}
+
+db.AutoMigrate(&Buyer{}, &Product{}, &Wishlist{})
+db.Model(&buyer).Association("Products").Append(&product) // RELATE buyer->wishlists->product
+
+var b Buyer
+db.Preload("Products").First(&b, "id = ?", buyer.ID) // graph traversal / FETCH
 ```
+
+`Association.Append` cannot set extra edge fields (`Note`); create the edge
+with `db.Create(&Wishlist{Edge: models.NewEdge[Buyer, Product](b.ID, p.ID), Note: "gift"})`
+instead.
 
 ---
 
@@ -323,13 +444,17 @@ Define an `HNSW` index on an embedding field via the index tag, then run kNN/ANN
 ```go
 type Doc struct {
     models.BaseModel
+    Title     string    `json:"title"`
     Embedding []float64 `gorm:"type:array<float>;index:idx_emb,class:HNSW,option:dimension=768 dist=cosine efc=150 m=12"`
 }
 db.AutoMigrate(&Doc{})
 
-// k-nearest-neighbors search (v3 operator <|k,EF|>)
-var ids []string
-db.Raw("SELECT id FROM docs WHERE embedding <|5,100|> $q", queryVec).Scan(&ids)
+// k-nearest-neighbors search (operator <|k,EF|>). GORM expands a slice bound
+// to ? into a list "(a, b, c)", so write the vector as an array literal;
+// json.Marshal of a []float64 gives one ("[0.1,0.2,...]").
+vec, _ := json.Marshal(queryVec)
+var nearest []Doc
+db.Where("embedding <|5,100|> " + string(vec)).Find(&nearest)
 ```
 
 Index params (`dimension`, `type`, `dist`, `efc`, `m`, `capacity`) are space-separated `key=value` pairs in the `option:` tag; `dimension` is required.
@@ -431,16 +556,29 @@ m.Remove("ACCESS app ON DATABASE")
 `Scan` and native `*sql.Rows` iteration both work:
 
 ```go
-// Scan into a struct/slice
-var users []User
-db.Raw("SELECT * FROM users WHERE age > $1", 18).Scan(&users)
+// ? placeholders are bound as SurrealQL parameters ($p1, $p2, ...).
+type NameAge struct {
+    Name string
+    Age  int
+}
+var people []NameAge
+db.Raw("SELECT name, age FROM users WHERE age > ? ORDER BY name", 18).Scan(&people)
 
-// Iterate real *sql.Rows (v1.1.0+)
-rows, _ := db.Raw("SELECT * FROM users").Rows()
+var names []string
+db.Raw("SELECT VALUE name FROM users WHERE age > ?", 18).Scan(&names)
+
+// Write statements
+db.Exec("UPDATE users SET active = false WHERE last_login < ?", cutoff)
+
+// Iterate real *sql.Rows
+rows, err := db.Raw("SELECT name, age FROM users ORDER BY name").Rows()
+if err != nil {
+    return err
+}
 defer rows.Close()
 for rows.Next() {
-    var u User
-    db.ScanRows(rows, &u)
+    var p NameAge
+    db.ScanRows(rows, &p)
 }
 ```
 
@@ -502,6 +640,7 @@ SURREALDB_FILES_TEST=1 SURREALDB_DSN="ws://localhost:8001/rpc?namespace=test&dat
 ## Architecture
 
 ```
+doc.go              Package overview (pkg.go.dev)
 surrealdb.go        Open(), New(Config), Relate(), MigratorOf(), DialectorOf()
 connection.go       Auto-reconnecting WebSocket connection (rews)
 dialector.go        Dialector, DataTypeOf, edge table registry
@@ -521,6 +660,8 @@ transaction.go      Native interactive Tx (v3+) + raw Tx builder
 types/              Custom Go↔SurrealDB type system (CBOR-safe)
 models/             BaseModel, EdgeBaseModel, Edge[T,U]
 clauses/            FETCH, graph SELECT clause extensions
+docs/reference/     SurrealDB reference docs (separate module; not in the Go module zip)
+llms.txt            Compact usage guide for AI coding assistants
 ```
 
 ---
@@ -531,7 +672,9 @@ clauses/            FETCH, graph SELECT clause extensions
 - **Preload cardinality**: SurrealDB `FETCH` returns only the first related record for 1:N edges. Use raw `SELECT ... FETCH` for bulk graph traversal.
 - **Interactive transactions** require SurrealDB v3+ (WebSocket only).
 - **Reconnection** recovers transient drops (server stays up, token valid); a full server restart that wipes state / regenerates signing keys is not recoverable.
-- **`set<T>`** is not auto-coerced from arrays on write. The v3 **`file`** type (via `types.File`) needs the server's experimental files feature.
+- **`set<T>`** is not auto-coerced from arrays on write. The **`file`** type (via `types.File`) is stable on 4.x; 3.x needs `--allow-experimental files`.
+- **No implicit order**: without `ORDER BY`, SurrealDB returns rows in no particular order, so `Find`/`Take` with `Limit` return an arbitrary subset. Use `Order(...)`; `First`/`Last` order by id.
+- **`time.Duration`** is stored as int nanoseconds; use `types.Duration` for a native `duration` field.
 
 ---
 
