@@ -68,6 +68,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `types.NewRecordID(table, id)` builds a `*types.RecordID` from any id value
   (string ids need no escaping) and `types.MustRecordID("user:⟨john-doe⟩")`
   parses or panics, for constants and tests.
+- Errors from `Create`/`CreateInBatches`, `CreateMany`, `Delete`, transaction
+  `Commit` and `surrealdb.Transaction` are now `*surrealdb.Error` (were the raw
+  SDK error or a `fmt` wrap), so their text is prefixed `surrealdb <op>: `.
+
+- **Sentinel errors for `errors.Is`:** `ErrUniqueViolation`, `ErrRecordExists`,
+  `ErrSchemaViolation`, `ErrParse`, `ErrPermission`, `ErrTransactionConflict`.
+  `*surrealdb.Error` implements `Is`, classifying the server error by its
+  structured kind or by the messages SurrealDB v3.3/v4.0 return, so callers no
+  longer match on message text. Not found stays `gorm.ErrRecordNotFound`.
 
 ### Changed
 

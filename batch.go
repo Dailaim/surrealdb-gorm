@@ -96,7 +96,7 @@ func CreateMany(db *gorm.DB, models interface{}) error {
 		result, err = surrealdb.Insert[interface{}](ctx, dialector.Conn, table, objects)
 	}
 	if err != nil {
-		return err
+		return wrapError("insert", "", err)
 	}
 
 	// Write back IDs (and any server-assigned fields) to the original slice.

@@ -123,7 +123,7 @@ func (t *surrealTx) Commit() error {
 	if t.sdkTx.IsClosed() {
 		return nil // already committed or rolled back — treat as no-op
 	}
-	return t.sdkTx.Commit(t.ctx)
+	return wrapError("commit", "", t.sdkTx.Commit(t.ctx))
 }
 
 // Rollback cancels the transaction, discarding all changes.
@@ -216,11 +216,12 @@ func Transaction(db *gorm.DB, fn func(tx *Tx) error) error {
 
 	results, err := surrealdb.Query[interface{}](ctx, d.Conn, fullQuery, tx.params)
 	if err != nil {
-		return fmt.Errorf("surrealdb transaction: %w", err)
+		return &Error{Op: "transaction", Query: fullQuery, Err: err}
 	}
 	for i, r := range *results {
 		if r.Status != "OK" {
-			return fmt.Errorf("surrealdb transaction: statement %d failed: %v", i, r)
+			return &Error{Op: "transaction", Query: fullQuery, Status: r.Status,
+				Detail: fmt.Sprintf("statement %d failed: %v", i, r.Result)}
 		}
 	}
 	return nil

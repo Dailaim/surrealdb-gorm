@@ -340,7 +340,7 @@ m.SetTableSchemaFull("users")
 | `connection.go` | `dialConn` — auto-reconnecting WebSocket (rews) |
 | `dialector.go` | `Dialector` struct, `Initialize` (v3 ns/db create), `DataTypeOf`, `ExplainQuery`, `Migrator()` |
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |
-| `errors.go` | Typed `*surrealdb.Error` (`errors.As`) |
+| `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
 | `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()` |
 | `batch.go` | `CreateMany()` for native SurrealDB batch INSERT |
@@ -424,6 +424,33 @@ err := surrealdb.CreateMany(db, &users)
   `ALTER FIELD IF EXISTS name ON table ...`, NOT `ON TABLE table`.
 - **Do NOT create events that UPDATE the same table without a `WHEN` guard**:
   This causes infinite recursion and "excessive computation depth" errors.
+- **Do NOT match SurrealDB error message text**: use `errors.Is` with the
+  sentinels (see "Errors" below). When adding a new SDK call, wrap its error with
+  `wrapError(op, query, err)` (or `&Error{...}`) so the sentinels match.
+
+---
+
+## Errors
+
+Every query failure is a `*surrealdb.Error` (`errors.go`). `(*Error).Is`
+classifies it on demand via `classifyError`: structured SDK kinds first
+(`*sdk.ServerError` — RPC-level errors such as parse errors and commit
+conflicts), then the statement message text (statement errors carry only a
+message). The messages are identical on SurrealDB v3.3.2 and v4.0.2:
+
+| Sentinel | Message / kind |
+|----------|----------------|
+| `ErrUniqueViolation` | ``Database index `i` already contains ...`` |
+| `ErrRecordExists` | ``Database record `t:1` already exists``; kind `AlreadyExists` |
+| `ErrSchemaViolation` | ``Couldn't coerce value for field``, `but field must conform to`, `but field is readonly`, `but no such field exists for table` |
+| `ErrParse` | `Parse error: ...` (kind `Validation`, no details) |
+| `ErrPermission` | `IAM error: Not enough permissions to perform this action`; kind `NotAllowed` |
+| `ErrTransactionConflict` | kind `Query` + detail `TransactionConflict` (raised by `Commit`); `Transaction conflict` |
+
+Not found stays `gorm.ErrRecordNotFound` (only `First`/`Take`/`Last`). Table
+`PERMISSIONS` and VIEWER `CREATE` fail silently (empty result), not with an
+error. `The table 'x' does not exist` and `THROW` are unclassified. Tests:
+`errors_test.go` (unit), `test/errors_test.go` (integration).
 
 ---
 
