@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go"
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 
-	localModels "github.com/dailaim/surrealdb-gorm/models"
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	localModels "github.com/dailaim/surrealdb-gorm/v2/models"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 func CreateCallback(db *gorm.DB) {

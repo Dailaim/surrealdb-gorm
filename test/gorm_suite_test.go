@@ -23,8 +23,8 @@ import (
 	"fmt"
 	"testing"
 
-	driver "github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
+	driver "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"gorm.io/gorm"
 )
 

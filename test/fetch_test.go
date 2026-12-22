@@ -3,9 +3,9 @@ package surrealdb_test
 import (
 	"testing"
 
-	"github.com/dailaim/surrealdb-gorm/clauses"
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/clauses"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type Book struct {

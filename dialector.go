@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
-	"github.com/surrealdb/surrealdb.go"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
+	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"
@@ -262,7 +262,7 @@ func isLinkType(t reflect.Type) bool {
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
 	}
-	return t.Kind() == reflect.Struct && t.Name() == "Link" && t.PkgPath() == "github.com/dailaim/surrealdb-gorm/types"
+	return t.Kind() == reflect.Struct && t.Name() == "Link" && t.PkgPath() == "github.com/dailaim/surrealdb-gorm/v2/types"
 }
 
 // inferRecordTable tries to discover the target table for a RecordID / Link[T]
@@ -339,7 +339,7 @@ func extractGenericType(t reflect.Type) reflect.Type {
 		return nil
 	}
 	// Must be types.Link[T]
-	if t.Name() != "Link" || t.PkgPath() != "github.com/dailaim/surrealdb-gorm/types" {
+	if t.Name() != "Link" || t.PkgPath() != "github.com/dailaim/surrealdb-gorm/v2/types" {
 		return nil
 	}
 	// Find the "Data" field (type *T) inside Link[T]

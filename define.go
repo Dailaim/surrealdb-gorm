@@ -59,9 +59,11 @@ func (m Migrator) RemoveFunction(name string) error {
 	return m.DB.Exec(fmt.Sprintf("REMOVE FUNCTION IF EXISTS fn::%s", name)).Error
 }
 
-// DefineBucket defines a storage bucket for the file type (SurrealDB v3+,
-// experimental files feature). backend may be "memory", "file:/path", or an
-// object-store URL; empty uses the server default.
+// DefineBucket defines a storage bucket for the file type. Files are stable
+// from SurrealDB v4; on v3 the server needs `--allow-experimental files`.
+// backend may be "memory", "file:/path", "global://" (root only) or an
+// object-store URL. SurrealDB v4 requires a backend; an empty backend only
+// works on v3, where it uses the server default.
 //
 //	m.DefineBucket("assets", "memory")
 func (m Migrator) DefineBucket(name, backend string) error {

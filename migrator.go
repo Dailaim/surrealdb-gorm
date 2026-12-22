@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"strings"
 
-	localModels "github.com/dailaim/surrealdb-gorm/models"
-	"github.com/surrealdb/surrealdb.go"
+	localModels "github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
@@ -477,8 +477,10 @@ func (m Migrator) defineIndexes(stmt *gorm.Statement) error {
 		case "UNIQUE":
 			sql = fmt.Sprintf("DEFINE INDEX IF NOT EXISTS `%s` ON `%s` FIELDS %s UNIQUE", idx.Name, tableName, fields)
 		case "FULLTEXT":
-			// SurrealDB fulltext index requires a SEARCH ANALYZER clause.
-			// The analyzer name can be passed via the index option string: "analyzer:myAnalyzer".
+			// SurrealDB v3+ syntax is FULLTEXT ANALYZER <name> [BM25]; the v2
+			// form SEARCH ANALYZER is a parse error on v3 and v4. BM25 enables
+			// search::score(). The analyzer name can be passed via the index
+			// option string: "analyzer:myAnalyzer".
 			analyzer := "default"
 			if strings.Contains(idx.Option, "analyzer:") {
 				parts := strings.Split(idx.Option, "analyzer:")
@@ -486,8 +488,12 @@ func (m Migrator) defineIndexes(stmt *gorm.Statement) error {
 					analyzer = strings.TrimSpace(parts[1])
 				}
 			}
-			sql = fmt.Sprintf("DEFINE INDEX IF NOT EXISTS `%s` ON `%s` FIELDS %s SEARCH ANALYZER %s", idx.Name, tableName, fields, analyzer)
-		case "HNSW", "MTREE":
+			sql = fmt.Sprintf("DEFINE INDEX IF NOT EXISTS `%s` ON `%s` FIELDS %s FULLTEXT ANALYZER %s BM25", idx.Name, tableName, fields, analyzer)
+		case "MTREE":
+			// MTREE indexes were removed in SurrealDB v3; the server only
+			// reports a parse error, so explain it here.
+			return fmt.Errorf("define index %s on %s: MTREE indexes are not supported by SurrealDB v3+; use class:HNSW", idx.Name, tableName)
+		case "HNSW":
 			// Vector (ANN/kNN) index for embedding fields. Parameters are carried
 			// in the option string as `key=value` pairs separated by `;`, e.g.
 			//   gorm:"index:idx_emb,class:HNSW,option:dimension=768;dist=cosine;efc=150;m=12"

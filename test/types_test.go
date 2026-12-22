@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // AllTypes struct to verify support for all requested data types

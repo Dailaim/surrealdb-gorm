@@ -7,12 +7,12 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/surrealdb/surrealdb.go"
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 	gormSchema "gorm.io/gorm/schema"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // ============================================================================

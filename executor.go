@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go"
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // txFromStatement returns the interactive transaction bound to the current GORM

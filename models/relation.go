@@ -5,7 +5,7 @@ import (
 
 	"gorm.io/gorm/schema"
 
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type EdgeIdentifiable[T any, U any] interface {

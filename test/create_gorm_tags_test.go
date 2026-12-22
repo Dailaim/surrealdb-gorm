@@ -3,7 +3,7 @@ package surrealdb_test
 import (
 	"testing"
 
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 )
 
 type CustomTagModel struct {

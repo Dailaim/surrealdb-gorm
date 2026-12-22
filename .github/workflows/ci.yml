@@ -9,6 +9,10 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        surrealdb: ["v3.3.2", "v4.0.2"]
 
     steps:
       - name: Checkout
@@ -20,7 +24,9 @@ jobs:
           go-version: "1.25"
           check-latest: true
 
-      - name: Start SurrealDB
+      - name: Start SurrealDB ${{ matrix.surrealdb }}
+        env:
+          SURREALDB_VERSION: ${{ matrix.surrealdb }}
         run: docker compose up -d
 
       - name: Wait for SurrealDB to be ready
@@ -46,6 +52,8 @@ jobs:
       - name: Test
         env:
           SURREALDB_DSN: ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root
+          # Files are stable (no experimental flag) from SurrealDB 4.0.
+          SURREALDB_FILES_TEST: ${{ startsWith(matrix.surrealdb, 'v4') && '1' || '' }}
         run: go test ./... -v
 
       - name: Stop SurrealDB

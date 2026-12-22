@@ -5,7 +5,53 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - Unreleased
+
+### Breaking
+
+- **Module path is now `github.com/dailaim/surrealdb-gorm/v2`.** Update imports:
+  `go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0` and replace
+  `github.com/dailaim/surrealdb-gorm` with `github.com/dailaim/surrealdb-gorm/v2`
+  (subpackages too: `/v2/models`, `/v2/types`, ...).
+- **Supported SurrealDB servers are now v3.3+ and v4.x.** v3.1/v3.2 and v2.x are
+  no longer supported (the range of `surrealdb.go/v2`).
+- `class:MTREE` indexes now fail in `AutoMigrate` (removed in SurrealDB v3).
+- `class:FULLTEXT` indexes are created as `FULLTEXT ANALYZER <name> BM25`.
+
+### Changed
+
+- `gorm.io/gorm` updated from v1.31.1 to v1.31.2.
+- **SurrealDB 4.x support: moved to `surrealdb.go/v2` (v2.0.1).** SDK v1 sends
+  some values in encodings that SurrealDB 4.0 refuses (datetime as text, CBOR
+  tag 0). Supported servers are now **v3.3+ and v4.x**; v3.1/v3.2 and v2.x are
+  no longer supported.
+- `time.Duration` is still sent as int64 nanoseconds (SDK v2 would send a
+  `duration`), so `int` fields created by the migrator keep working. Use
+  `types.Duration` for a native `duration` field.
+- `docker-compose.yml` is pinned to `v4.0.2` (was `nightly`) and takes
+  `SURREALDB_VERSION`; CI runs against v3.3.2 and v4.0.2, with the file tests
+  enabled on 4.x.
+- `class:MTREE` indexes now fail in `AutoMigrate` with a clear message (MTREE
+  was removed in SurrealDB v3; use `class:HNSW`).
+- Docs: files are stable in SurrealDB 4 (no `--allow-experimental files`;
+  `DEFINE BUCKET` needs a `BACKEND`), and rows have no implicit order without
+  `ORDER BY`.
+
+### Fixed
+
+- **`class:FULLTEXT` indexes failed to migrate.** The migrator emitted
+  `SEARCH ANALYZER`, SurrealDB v2 syntax that is a parse error on v3 and v4.
+  It now emits `FULLTEXT ANALYZER <name> BM25`.
+
+- **Values nested in maps and slices skipped type conversion.** `ToSDKValue` is
+  now recursive, so `Exec("... MERGE ?", map[string]any{"at": time.Now()})`,
+  the data map of `Relate`, and slices such as `[]time.Time` bound to `IN` are
+  converted. On SurrealDB 4.0 these failed with
+  `CBOR tag 0 (a datetime as text) is not accepted`.
+- **`types.File` read back empty with SDK v2.** The SDK decodes tag 55 into
+  `models.File`; `File.Scan`/`UnmarshalJSON` now accept it.
+
+## [1.5.1] - Unreleased
 
 ### Fixed
 

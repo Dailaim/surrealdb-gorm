@@ -3,7 +3,7 @@ package surrealdb_test
 import (
 	"testing"
 
-	"github.com/dailaim/surrealdb-gorm"
+	"github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/stretchr/testify/require"
 )
 

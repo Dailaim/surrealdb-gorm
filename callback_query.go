@@ -6,12 +6,12 @@ import (
 	"strconv"
 	"strings"
 
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/dailaim/surrealdb-gorm/clauses"
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/clauses"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // idInListRe matches an `id IN ($p1, $p2, ...)` predicate, with an optional
