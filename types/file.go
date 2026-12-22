@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
 // TagFile is SurrealDB's CBOR tag number for the file type (SurrealDB v3;
@@ -107,6 +108,12 @@ func (f *File) UnmarshalJSON(data []byte) error {
 			f.Key = toStr(obj["key"])
 			return nil
 		}
+		// SDK v2 decodes tag 55 into models.File, whose JSON is {Bucket, Key}.
+		if b, ok := obj["Bucket"]; ok {
+			f.Bucket = toStr(b)
+			f.Key = toStr(obj["Key"])
+			return nil
+		}
 		// cbor.Tag JSON form {Number, Content:[bucket,key]}
 		if c, ok := obj["Content"]; ok {
 			return f.fromArray(c)
@@ -148,6 +155,14 @@ func (f *File) Scan(value interface{}) error {
 	case *File:
 		if v != nil {
 			*f = *v
+		}
+		return nil
+	case models.File:
+		f.Bucket, f.Key = v.Bucket, v.Key
+		return nil
+	case *models.File:
+		if v != nil {
+			f.Bucket, f.Key = v.Bucket, v.Key
 		}
 		return nil
 	case []interface{}:

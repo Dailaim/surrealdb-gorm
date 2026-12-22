@@ -12,7 +12,7 @@ import (
 	"time"
 
 	TypesM "github.com/dailaim/surrealdb-gorm/types"
-	"github.com/surrealdb/surrealdb.go"
+	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"

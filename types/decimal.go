@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/shopspring/decimal"
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
 // Decimal wraps shopspring/decimal.Decimal for SurrealDB decimal support.

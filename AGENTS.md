@@ -11,9 +11,9 @@ features rather than emulating them in Go.
 
 - **Package**: `github.com/dailaim/surrealdb-gorm`
 - **Package name**: `surrealdb` (Go convention, no underscores)
-- **SDK**: `github.com/surrealdb/surrealdb.go` v1.5.0 (CBOR wire protocol)
-- **Server**: SurrealDB v3+ recommended (interactive transactions, `ALTER FIELD`,
-  `DROP CHANGEFEED` require it). On connect, `Initialize` signs in, then runs
+- **SDK**: `github.com/surrealdb/surrealdb.go/v2` v2.0.1 (CBOR wire protocol)
+- **Server**: SurrealDB v3.3+ and v4.x (the SDK v2 range; v1 could not write
+  datetimes to 4.0). On connect, `Initialize` signs in, then runs
   `DEFINE NAMESPACE/DATABASE IF NOT EXISTS` before `USE` because v3 no longer
   auto-creates them (v2 did).
 - **Connection**: WebSocket DSNs use the SDK's reliable-websocket (`rews`) via
@@ -29,7 +29,7 @@ features rather than emulating them in Go.
 
 ### Custom Types → SDK CBOR Mapping
 
-SurrealDB v1.4.0 uses CBOR, not JSON, for the wire protocol. Passing a raw
+The SDK uses CBOR, not JSON, for the wire protocol. Passing a raw
 `time.Time` serializes as a struct, which SurrealDB rejects with:
 
 ```
@@ -291,7 +291,8 @@ m.SetTableSchemaFull("users")
   `LIVE SELECT` scan is still skipped (`TestLiveQueryViaRaw`)
 - Gated tests (skipped by default): `TestReconnectAfterDrop`
   (`SURREALDB_RECONNECT_TEST`, restart/pause the server mid-run) and
-  `TestFileType` (`SURREALDB_FILES_TEST`, needs `--allow-experimental files`)
+  `TestFileType` (`SURREALDB_FILES_TEST`; files are stable on 4.x, 3.x needs
+  `--allow-experimental files`)
 
 ### Known Test Workarounds
 
@@ -342,15 +343,21 @@ m.SetTableSchemaFull("users")
 
 ```
 gorm.io/gorm v1.31.1
-github.com/surrealdb/surrealdb.go v1.5.0
+github.com/surrealdb/surrealdb.go/v2 v2.0.1
 github.com/shopspring/decimal v1.4.0
 github.com/gofrs/uuid v4.x
 ```
 
 ## SurrealDB Version
 
-Tested against SurrealDB v2.x / v3.x (features like `OVERWRITE`, `COMPACT`,
-`ASYNC` events require v2.0+ / v3.0+).
+CI runs against SurrealDB v3.3.2 and v4.0.2. Notes for 4.x:
+
+- Datetimes must go as CBOR tag 12; tag 0 (text), 9 (UUID text) and 13
+  (duration text) are refused. `ToSDKValue` is recursive so nested values in
+  maps/slices are converted too.
+- `time.Duration` is sent as int64 nanoseconds (the migrator types it `int`);
+  use `types.Duration` for a native `duration` field.
+- Without `ORDER BY`, rows come back in no particular order.
 
 ---
 

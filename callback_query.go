@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go"
+	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 
 	TypesM "github.com/dailaim/surrealdb-gorm/types"

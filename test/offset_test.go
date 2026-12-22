@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/surrealdb/surrealdb.go"
+	"github.com/surrealdb/surrealdb.go/v2"
 )
 
 type OffsetModel struct {

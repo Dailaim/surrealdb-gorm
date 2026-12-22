@@ -7,7 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **SurrealDB 4.x support: moved to `surrealdb.go/v2` (v2.0.1).** SDK v1 sends
+  some values in encodings that SurrealDB 4.0 refuses (datetime as text, CBOR
+  tag 0). Supported servers are now **v3.3+ and v4.x**; v3.1/v3.2 and v2.x are
+  no longer supported.
+- `time.Duration` is still sent as int64 nanoseconds (SDK v2 would send a
+  `duration`), so `int` fields created by the migrator keep working. Use
+  `types.Duration` for a native `duration` field.
+- `docker-compose.yml` is pinned to `v4.0.2` (was `nightly`) and takes
+  `SURREALDB_VERSION`; CI runs against v3.3.2 and v4.0.2, with the file tests
+  enabled on 4.x.
+
 ### Fixed
+
+- **Values nested in maps and slices skipped type conversion.** `ToSDKValue` is
+  now recursive, so `Exec("... MERGE ?", map[string]any{"at": time.Now()})`,
+  the data map of `Relate`, and slices such as `[]time.Time` bound to `IN` are
+  converted. On SurrealDB 4.0 these failed with
+  `CBOR tag 0 (a datetime as text) is not accepted`.
+- **`types.File` read back empty with SDK v2.** The SDK decodes tag 55 into
+  `models.File`; `File.Scan`/`UnmarshalJSON` now accept it.
 
 - **`types.Decimal` was sent as a string.** On `SCHEMAFULL` tables the `decimal`
   field rejected it (`Expected none | decimal but found '1.5'`), and in queries
