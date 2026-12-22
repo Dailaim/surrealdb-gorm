@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `gorm.io/gorm` updated from v1.31.1 to v1.31.2.
 - **SurrealDB 4.x support: moved to `surrealdb.go/v2` (v2.0.1).** SDK v1 sends
   some values in encodings that SurrealDB 4.0 refuses (datetime as text, CBOR
   tag 0). Supported servers are now **v3.3+ and v4.x**; v3.1/v3.2 and v2.x are

@@ -343,7 +343,7 @@ m.SetTableSchemaFull("users")
 ## Dependencies
 
 ```
-gorm.io/gorm v1.31.1
+gorm.io/gorm v1.31.2
 github.com/surrealdb/surrealdb.go/v2 v2.0.1
 github.com/shopspring/decimal v1.4.0
 github.com/gofrs/uuid v4.x
