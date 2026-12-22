@@ -444,7 +444,7 @@ for rows.Next() {
 }
 ```
 
-Columns are derived from the first document's keys. `.Rows()` inside `db.Transaction(...)` is not yet supported.
+Columns are derived from the first document's keys.
 
 ---
 
@@ -529,7 +529,7 @@ clauses/            FETCH, graph SELECT clause extensions
 
 - **Single connection (no pool)**: requests are serialized over one mutex-guarded WebSocket. Correct and concurrency-safe (transactions are UUID-tagged), but not a throughput pool.
 - **Preload cardinality**: SurrealDB `FETCH` returns only the first related record for 1:N edges. Use raw `SELECT ... FETCH` for bulk graph traversal.
-- **Interactive transactions** require SurrealDB v3+ (WebSocket only). `db.Raw(...).Rows()` inside a transaction is not yet wired.
+- **Interactive transactions** require SurrealDB v3+ (WebSocket only).
 - **Reconnection** recovers transient drops (server stays up, token valid); a full server restart that wipes state / regenerates signing keys is not recoverable.
 - **`set<T>`** is not auto-coerced from arrays on write. The v3 **`file`** type (via `types.File`) needs the server's experimental files feature.
 
