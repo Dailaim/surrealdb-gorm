@@ -202,12 +202,14 @@ func ToSDKValue(v interface{}) interface{} {
 		}
 		return val.String
 	case Decimal:
-		return val.String()
+		// DecimalString is encoded by the SDK as CBOR tag 10 (decimal). A plain
+		// string would be stored as a string and rejected by `decimal` fields.
+		return models.DecimalString(val.String())
 	case *Decimal:
 		if val == nil {
 			return nil
 		}
-		return val.String()
+		return models.DecimalString(val.String())
 	case DateTime:
 		return &models.CustomDateTime{Time: val.Time}
 	case *DateTime:

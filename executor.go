@@ -65,6 +65,9 @@ func executeSQL(db *gorm.DB) {
 	// Replace <> with !=
 	sql = strings.ReplaceAll(sql, "<>", "!=")
 
+	// Replace SQL value lists `IN ($p1,$p2)` with SurrealQL arrays.
+	sql = rewriteInLists(sql)
+
 	// Rewrite count queries
 	if strings.Contains(sql, "SELECT count(*)") || strings.Contains(sql, "SELECT count(1)") {
 		sql = strings.ReplaceAll(sql, "count(*)", "count()")
