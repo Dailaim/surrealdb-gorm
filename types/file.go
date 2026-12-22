@@ -10,16 +10,15 @@ import (
 	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
-// TagFile is SurrealDB's CBOR tag number for the file type (SurrealDB v3;
-// requires the server's experimental `files` feature). The tagged value is a
-// two-element array [bucket, key] of text strings.
+// TagFile is SurrealDB's CBOR tag number for the file type. The tagged value
+// is a two-element array [bucket, key] of text strings.
 const TagFile uint64 = 55
 
-// File is a SurrealDB v3 file pointer, written in SurrealQL as f"bucket:/key".
+// File is a SurrealDB file pointer, written in SurrealQL as f"bucket:/key".
 //
-// The server must be started with the experimental files feature enabled
-// (e.g. `surreal start --allow-experimental files`). Over the wire it is
-// encoded as CBOR tag 55 with content [bucket, key].
+// Files are stable from SurrealDB v4. On v3 the server must be started with
+// `--allow-experimental files`; on v4 that flag is refused and the server does
+// not start. Over the wire it is encoded as CBOR tag 55 with content [bucket, key].
 type File struct {
 	Bucket string
 	Key    string

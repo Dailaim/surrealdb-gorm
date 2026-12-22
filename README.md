@@ -265,7 +265,7 @@ db.AutoMigrate(&Article{})
 
 ## Vector Search (Embeddings)
 
-Define an `HNSW` (or `MTREE`) index on an embedding field via the index tag, then run kNN/ANN queries:
+Define an `HNSW` index on an embedding field via the index tag, then run kNN/ANN queries (`MTREE` was removed in SurrealDB v3 and is rejected by the migrator):
 
 ```go
 type Doc struct {

@@ -18,7 +18,7 @@ type FileInfo struct {
 	Updated time.Time   `json:"updated"`
 }
 
-// File content operations (SurrealDB v3 experimental files feature).
+// File content operations (stable in SurrealDB v4; experimental on v3).
 //
 // A types.File value is only a pointer (bucket + key); these helpers move the
 // actual bytes in and out of the bucket via the file:: functions. The bucket

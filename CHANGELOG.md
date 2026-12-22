@@ -19,8 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docker-compose.yml` is pinned to `v4.0.2` (was `nightly`) and takes
   `SURREALDB_VERSION`; CI runs against v3.3.2 and v4.0.2, with the file tests
   enabled on 4.x.
+- `class:MTREE` indexes now fail in `AutoMigrate` with a clear message (MTREE
+  was removed in SurrealDB v3; use `class:HNSW`).
+- Docs: files are stable in SurrealDB 4 (no `--allow-experimental files`;
+  `DEFINE BUCKET` needs a `BACKEND`), and rows have no implicit order without
+  `ORDER BY`.
 
 ### Fixed
+
+- **`class:FULLTEXT` indexes failed to migrate.** The migrator emitted
+  `SEARCH ANALYZER`, SurrealDB v2 syntax that is a parse error on v3 and v4.
+  It now emits `FULLTEXT ANALYZER <name> BM25`.
 
 - **Values nested in maps and slices skipped type conversion.** `ToSDKValue` is
   now recursive, so `Exec("... MERGE ?", map[string]any{"at": time.Now()})`,

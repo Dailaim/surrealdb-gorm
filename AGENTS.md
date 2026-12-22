@@ -125,7 +125,8 @@ representations.
 ### Index Definitions
 
 - UNIQUE: `DEFINE INDEX ... UNIQUE`
-- FULLTEXT: `DEFINE INDEX ... SEARCH ANALYZER <name>`
+- FULLTEXT: `DEFINE INDEX ... FULLTEXT ANALYZER <name> BM25` (the v2 form
+  `SEARCH ANALYZER` is a parse error on v3/v4)
 - Fulltext analyzer name can be passed via `gorm:"index:,class:FULLTEXT,option:analyzer:myAnalyzer"`
 
 ### Smart Migration
@@ -238,7 +239,7 @@ m.DefineBasicAnalyzer("simple")
 
 - `DEFINE ANALYZER` with TOKENIZERS and FILTERS
 - Pre-built helpers for common patterns: basic, edge-ngram, snowball, n-gram, ASCII
-- Fulltext indexes reference the analyzer by name: `SEARCH ANALYZER <name>`
+- Fulltext indexes reference the analyzer by name: `FULLTEXT ANALYZER <name> BM25`
 
 ---
 
@@ -319,7 +320,7 @@ m.SetTableSchemaFull("users")
 | `callback_update.go` | GORM UPDATE callback |
 | `callback_query.go` / `callback_raw.go` / `callback_row.go` | SELECT / raw / Row(s) callbacks |
 | `callback_preload.go` / `callback_edge.go` | Preload-as-FETCH, edge association callbacks |
-| `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (incl. HNSW/MTREE vector), `HasColumn`/`HasIndex`/`RenameColumn` |
+| `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (incl. HNSW vector; MTREE returns an error), `HasColumn`/`HasIndex`/`RenameColumn` |
 | `define.go` | `DefineParam`/`Function`/`Sequence`/`User` + generic `Define`/`Remove` |
 | `alter.go` | `AlterTable`, `AlterField`, `DropField`, `RenameField` (recreate+copy), `RenameTableTo`, changefeed |
 | `analyzer.go` | `DefineAnalyzer`, pre-built analyzer helpers |
@@ -357,7 +358,12 @@ CI runs against SurrealDB v3.3.2 and v4.0.2. Notes for 4.x:
   maps/slices are converted too.
 - `time.Duration` is sent as int64 nanoseconds (the migrator types it `int`);
   use `types.Duration` for a native `duration` field.
-- Without `ORDER BY`, rows come back in no particular order.
+- Without `ORDER BY`, rows come back in no particular order: `Find`/`Take`
+  with `Limit` return an arbitrary subset. `First`/`Last` add `ORDER BY id`.
+  Tests that index into a result slice must use `Order(...)`.
+- One index kind per `DEFINE INDEX` (`UNIQUE` + `FULLTEXT` is a parse error);
+  the migrator already emits one statement per index.
+- `DEFINE BUCKET` requires `BACKEND`; `DefineBucket(name, "")` only works on v3.
 
 ---
 
