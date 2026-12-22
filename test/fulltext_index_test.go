@@ -18,7 +18,7 @@ type FtArticle struct {
 // is a parse error on v3 and v4.
 func TestFulltextIndex(t *testing.T) {
 	db := setupDB(t)
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 	db.Exec("REMOVE TABLE IF EXISTS ft_articles")
 	require.NoError(t, m.DefineBasicAnalyzer("ft_simple"))
 	t.Cleanup(func() {

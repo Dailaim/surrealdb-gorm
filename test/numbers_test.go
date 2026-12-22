@@ -7,6 +7,7 @@ import (
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
+	driver "github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
@@ -16,7 +17,7 @@ func TestSurrealNumberTypes(t *testing.T) {
 	db := setupDB(t)
 
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// ------------------------------------------------------------------
 	// 1. INT

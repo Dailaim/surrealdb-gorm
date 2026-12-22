@@ -6,6 +6,7 @@ import (
 
 	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
+	driver "github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"gorm.io/gorm"
 )
@@ -146,7 +147,7 @@ func TestGraphManualEdgeNative(t *testing.T) {
 
 	// Verificación nativa: el edge debe existir con in, out y name correctos.
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM wishlists WHERE id = $id",
 		map[string]interface{}{"id": &edge.ID.RecordID},
 	)
@@ -192,7 +193,7 @@ func TestGraphAssociationEdgeNative(t *testing.T) {
 
 	// Verificación nativa: debe existir un edge wishlist con in=buyer, out=product.
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM wishlists WHERE in = $in AND out = $out",
 		map[string]interface{}{
 			"in":  &buyer.ID.RecordID,
@@ -385,7 +386,7 @@ func TestDeleteEdgeDirect(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM wishlists WHERE id = $id",
 		map[string]interface{}{"id": &edge.ID.RecordID},
 	)

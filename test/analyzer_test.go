@@ -10,7 +10,7 @@ import (
 func TestDefineAndRemoveAnalyzer(t *testing.T) {
 	db := setupDB(t)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Define a custom analyzer with edge n-grams for autocomplete.
 	err := m.DefineEdgeNgramAnalyzer("test_autocomplete", 2, 10)
@@ -36,7 +36,7 @@ func TestDefineAndRemoveAnalyzer(t *testing.T) {
 func TestDefineAnalyzerOverwrite(t *testing.T) {
 	db := setupDB(t)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Create an analyzer
 	err := m.DefineAnalyzer("test_overwrite", surrealdb.AnalyzerOptions{

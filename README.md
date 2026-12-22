@@ -176,8 +176,9 @@ type Follows struct {
 // Create a graph edge
 err := db.AutoMigrate(&Follows{})
 
-// Relate two nodes
-result, err := surrealdb.Relate(ctx, dialector, "users:alice", "follows", "users:bob",
+// Relate two nodes (data may be nil). Context comes from db.WithContext(ctx);
+// pass the tx inside db.Transaction(...) to create the edge in that transaction.
+edge, err := surrealdb.Relate(db.WithContext(ctx), alice.ID, "follows", bob.ID,
     map[string]any{"since": time.Now()})
 ```
 
@@ -248,7 +249,7 @@ live.Kill()
 ## Full-Text Search
 
 ```go
-m := db.Migrator().(surrealdb.Migrator)
+m := surrealdb.MigratorOf(db)
 
 // Define an analyzer
 m.DefineEdgeNgramAnalyzer("autocomplete", 2, 10)
@@ -307,7 +308,7 @@ type Person struct {
 ## Events (Database Triggers)
 
 ```go
-m := db.Migrator().(surrealdb.Migrator)
+m := surrealdb.MigratorOf(db)
 m.DefineEvent("users", "audit_log", surrealdb.EventOptions{
     When: "$event = 'UPDATE' AND $before.email != $after.email",
     Then: "CREATE logs SET user = $value.id, action = 'email changed', at = time::now()",
@@ -319,7 +320,7 @@ m.DefineEvent("users", "audit_log", surrealdb.EventOptions{
 ## Changefeeds (CDC)
 
 ```go
-m := db.Migrator().(surrealdb.Migrator)
+m := surrealdb.MigratorOf(db)
 m.SetTableChangefeed("users", "1h", false)
 
 sql := surrealdb.ShowChangesSQL("users", time.Now().Add(-time.Hour), 100)
@@ -338,7 +339,7 @@ db.AutoMigrate(&User{}, &Product{}, &Follows{})
 ### Migration Helpers
 
 ```go
-m := db.Migrator().(surrealdb.Migrator)
+m := surrealdb.MigratorOf(db)
 
 m.DropField("users", "legacy_column")
 m.RenameField("users", "old_name", "new_name")
@@ -398,7 +399,7 @@ Columns are derived from the first document's keys. `.Rows()` inside `db.Transac
 ## Query Explain
 
 ```go
-dialector := db.Dialector.(*surrealdb.Dialector)
+dialector := surrealdb.DialectorOf(db)
 plan, err := dialector.ExplainQuery(ctx, "SELECT * FROM users WHERE name = $p1", "Alice")
 fmt.Println(plan.Detail)
 ```
@@ -449,7 +450,7 @@ SURREALDB_FILES_TEST=1 SURREALDB_DSN="ws://localhost:8001/rpc?namespace=test&dat
 ## Architecture
 
 ```
-surrealdb.go        Open(), New(Config), Relate()
+surrealdb.go        Open(), New(Config), Relate(), MigratorOf(), DialectorOf()
 connection.go       Auto-reconnecting WebSocket connection (rews)
 dialector.go        Dialector, DataTypeOf, edge table registry
 driver.go           ConnPool, ExecContext, BeginTx, SQL rewrites

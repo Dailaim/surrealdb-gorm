@@ -64,7 +64,7 @@ func TestFileContentIO(t *testing.T) {
 		t.Skip("set SURREALDB_FILES_TEST=1 against SurrealDB v4 (or v3 with --allow-experimental files)")
 	}
 	db := setupDB(t)
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 	require.NoError(t, m.DefineBucket("assets", "memory"))
 	t.Cleanup(func() { _ = m.RemoveBucket("assets") })
 

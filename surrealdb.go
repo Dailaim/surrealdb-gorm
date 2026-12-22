@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
@@ -66,41 +67,106 @@ func (c Config) dsn() string {
 	return u.String()
 }
 
-// Relate creates a graph relationship between two records using SurrealDB's
-// native RELATE statement.
+// DialectorOf returns the SurrealDB *Dialector behind db, for the few
+// operations that need it directly (ExplainQuery, raw SDK calls via its Conn).
+// It works on any *gorm.DB derived from a gorm.Open(surrealdb.Open(...)) call,
+// including transaction handles. It panics if db was not opened with this
+// driver.
 //
-// Example:
+//	plan, err := surrealdb.DialectorOf(db).ExplainQuery(ctx, "SELECT * FROM users")
+func DialectorOf(db *gorm.DB) *Dialector {
+	d, err := dialectorOf(db)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+// dialectorOf is the non-panicking form of DialectorOf.
+func dialectorOf(db *gorm.DB) (*Dialector, error) {
+	if db == nil {
+		return nil, fmt.Errorf("surrealdb: nil *gorm.DB")
+	}
+	d, ok := db.Dialector.(*Dialector)
+	if !ok || d == nil {
+		return nil, fmt.Errorf("surrealdb: *gorm.DB was not opened with the SurrealDB driver (dialector is %T); use gorm.Open(surrealdb.Open(dsn), ...)", db.Dialector)
+	}
+	return d, nil
+}
+
+// MigratorOf returns db's migrator with all the SurrealDB-specific helpers
+// (DefineEvent, AlterField, DefineBucket, DefineAnalyzer, ...), bound to db's
+// context. It panics if db was not opened with this driver.
 //
-//	db := gorm.Open(surrealdb.Open(dsn), &gorm.Config{})
-//	dialector := db.Dialector.(*surrealdb.Dialector)
-//	result, err := surrealdb.Relate(ctx, dialector,
-//		"users:alice", "follows", "users:bob",
-//		map[string]interface{}{"since": "2024-01-01"})
-func Relate(ctx context.Context, d *Dialector, in, relation, out string, data ...map[string]interface{}) (map[string]interface{}, error) {
-	if d.Conn == nil {
-		return nil, fmt.Errorf("connection not initialized")
+//	m := surrealdb.MigratorOf(db.WithContext(ctx))
+//	err := m.DefineEvent("users", "audit", surrealdb.EventOptions{...})
+func MigratorOf(db *gorm.DB) Migrator {
+	if _, err := dialectorOf(db); err != nil {
+		panic(err)
 	}
-	inRID, err := sdkModels.ParseRecordID(in)
-	if err != nil {
-		return nil, fmt.Errorf("invalid in record id %q: %w", in, err)
+	m, ok := db.Migrator().(Migrator)
+	if !ok {
+		panic(fmt.Sprintf("surrealdb: unexpected migrator type %T; was db opened with surrealdb.Open?", db.Migrator()))
 	}
-	outRID, err := sdkModels.ParseRecordID(out)
-	if err != nil {
-		return nil, fmt.Errorf("invalid out record id %q: %w", out, err)
-	}
-	var payload map[string]interface{}
-	if len(data) > 0 {
-		payload = data[0]
-	}
-	rel := &surrealdb.Relationship{
-		In:       *inRID,
-		Out:      *outRID,
-		Relation: sdkModels.Table(relation),
-		Data:     payload,
-	}
-	res, err := surrealdb.Relate[map[string]interface{}](ctx, d.Conn, rel)
+	return m
+}
+
+// Relate creates the edge from -> edge -> to with SurrealDB's native RELATE
+// statement and returns the created edge record. data sets fields on the edge
+// and may be nil; its values are converted like any other bound parameter
+// (time.Time, types.Duration, ... nested in maps and slices included).
+//
+// The context comes from db (db.WithContext(ctx)). Called with the tx handle
+// inside db.Transaction(...), the edge is created inside that transaction.
+//
+//	err := db.Transaction(func(tx *gorm.DB) error {
+//		_, err := surrealdb.Relate(tx, alice.ID, "follows", bob.ID,
+//			map[string]any{"since": time.Now()})
+//		return err
+//	})
+func Relate(db *gorm.DB, from *types.RecordID, edge string, to *types.RecordID, data map[string]any) (map[string]any, error) {
+	d, err := dialectorOf(db)
 	if err != nil {
 		return nil, err
+	}
+	if from == nil || to == nil {
+		return nil, fmt.Errorf("surrealdb: Relate needs non-nil from and to record ids")
+	}
+	if edge == "" {
+		return nil, fmt.Errorf("surrealdb: Relate needs an edge table name")
+	}
+	var payload map[string]any
+	if data != nil {
+		payload = make(map[string]any, len(data))
+		for k, v := range data {
+			payload[k] = types.ToSDKValue(v)
+		}
+	}
+	rel := &surrealdb.Relationship{
+		In:       from.RecordID,
+		Out:      to.RecordID,
+		Relation: sdkModels.Table(edge),
+		Data:     payload,
+	}
+
+	ctx := context.Background()
+	if db.Statement != nil && db.Statement.Context != nil {
+		ctx = db.Statement.Context
+	}
+	var res *map[string]any
+	if txConn, ok := txFromStatement(db); ok {
+		res, err = surrealdb.Relate[map[string]any](ctx, txConn.SDKTx(), rel)
+	} else {
+		if d.Conn == nil {
+			return nil, fmt.Errorf("surrealdb: connection not initialized")
+		}
+		res, err = surrealdb.Relate[map[string]any](ctx, d.Conn, rel)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, nil
 	}
 	return *res, nil
 }

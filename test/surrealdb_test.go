@@ -23,10 +23,6 @@ func testDSN() string {
 	return "ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root"
 }
 
-func getDialector(db *gorm.DB) *surrealdb.Dialector {
-	return db.ConnPool.(*surrealdb.Dialector)
-}
-
 type User struct {
 	models.BaseModel
 	Name string `json:"name"`
