@@ -98,6 +98,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Raw reads inside `db.Transaction(...)` failed.** `tx.Raw(...).Scan(&dest)`,
+  `.Rows()`, `.Row()` and `tx.Model(...).Rows()` returned
+  `raw QueryContext rows not supported` (or a nil `*sql.Row`). They now run on
+  the open transaction, so they see its uncommitted writes. Also,
+  `db.Model(...).Rows()` sent an empty query and returned no rows (it now builds
+  the SELECT and skips soft-deleted records), and raw rows now hand datetimes
+  over as `time.Time` and record ids as `table:id` text, so `SELECT *` scans
+  into models with `ScanRows`.
 - **`class:FULLTEXT` indexes failed to migrate.** The migrator emitted
   `SEARCH ANALYZER`, SurrealDB v2 syntax that is a parse error on v3 and v4.
   It now emits `FULLTEXT ANALYZER <name> BM25`.

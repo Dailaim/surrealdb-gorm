@@ -102,14 +102,30 @@ func (t *surrealTx) ExecContext(ctx context.Context, query string, args ...inter
 	return driverResult{Rows: count}, nil
 }
 
-// QueryContext executes a SELECT immediately on the open transaction.
-// Reads see all writes made earlier in the same transaction.
+// QueryContext executes a query immediately on the open transaction and
+// returns real *sql.Rows. Reads see all writes made earlier in the same
+// transaction. It backs tx.Raw(...).Rows()/Scan(...) and tx.Model(...).Rows().
+//
+// It reuses the Dialector's database/sql layer (sqldriver.go), so results are
+// shaped and rewritten exactly as outside a transaction; the SDK transaction
+// travels in the context.
 func (t *surrealTx) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
-	return nil, errors.New("surrealdb: raw QueryContext rows not supported; use db.Raw(...).Scan(&dest)")
+	if t.sdkTx.IsClosed() {
+		return nil, errors.New("surrealdb: transaction already done")
+	}
+	if t.dialector == nil || t.dialector.sqlDB == nil {
+		return nil, errors.New("surrealdb: connection not initialized")
+	}
+	return t.dialector.sqlDB.QueryContext(withSDKTx(ctx, t.sdkTx), query, args...)
 }
 
+// QueryRowContext is QueryContext for a single row; it backs tx.Raw(...).Row().
+// Errors (including a closed transaction) surface from Row.Scan.
 func (t *surrealTx) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
-	return nil
+	if t.dialector == nil || t.dialector.sqlDB == nil {
+		return nil
+	}
+	return t.dialector.sqlDB.QueryRowContext(withSDKTx(ctx, t.sdkTx), query, args...)
 }
 
 func (t *surrealTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
