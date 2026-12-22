@@ -1,0 +1,15 @@
+This directory contains a copy of the tests/ directory (module gorm.io/gorm/tests)
+of https://github.com/go-gorm/gorm at tag v1.31.2 (commit 1d6ce99528060be18a42be09aca8d39efcb47f28),
+Copyright (c) 2013-present Jinzhu <wosmvp@gmail.com>, licensed under the MIT License (see LICENSE).
+Only *_test.go files and go.mod were copied (not compose.yml, tests_all.sh, README.md).
+
+Local modifications (surrealdb-gorm), each marked "surrealdb-gorm adaptation" in code:
+- go.mod: module renamed, gorm.io/gorm pinned to v1.31.2 (upstream uses replace => ../),
+  surrealdb-gorm/v2 required and replaced with ../.. .
+- tests_test.go: a "surrealdb" case in OpenTestConnection (GORM_DIALECT=surrealdb,
+  DSN from GORM_DSN or SURREALDB_DSN); for surrealdb, init skips the *sql.DB ping and
+  RunMigrations drops tables with surrealdbDropTable.
+- surrealdb_adapt_test.go: new file, holds surrealdbDropTable.
+- sql_builder_test.go: replaceQuoteInSQL treats "surrealdb" like mysql/sqlite (backticks).
+- lru_test.go: removed (imports gorm.io/gorm/internal/lru, not importable outside the
+  gorm module; it does not exercise any driver).
