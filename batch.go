@@ -11,8 +11,6 @@ import (
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 	gormSchema "gorm.io/gorm/schema"
-
-	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // ============================================================================
@@ -72,16 +70,25 @@ func CreateMany(db *gorm.DB, models interface{}) error {
 		for elemVal.Kind() == reflect.Ptr {
 			elemVal = elemVal.Elem()
 		}
+		if !elemVal.IsValid() {
+			return fmt.Errorf("CreateMany: element #%d is invalid: %w", i, gorm.ErrInvalidData)
+		}
 		obj := make(map[string]interface{})
 		for _, field := range s.Fields {
-			if field.DBName == "" {
+			if field.DBName == "" || !field.Creatable {
 				continue
 			}
-			fVal, isZero := field.ValueOf(ctx, elemVal)
-			if isZero {
+			fVal, _ := field.ValueOf(ctx, elemVal)
+			if skipZeroCreateValue(field, field.PrimaryKey, fVal) {
 				continue
 			}
-			obj[field.DBName] = TypesM.ToSDKValue(fVal)
+			sdkVal, ok, err := createValue(fVal)
+			if err != nil {
+				return fmt.Errorf("CreateMany: value of %s: %w", field.DBName, err)
+			}
+			if ok {
+				obj[field.DBName] = sdkVal
+			}
 		}
 		objects = append(objects, obj)
 	}

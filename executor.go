@@ -1,6 +1,7 @@
 package surrealdb
 
 import (
+	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -355,7 +356,16 @@ func executeSQL(db *gorm.DB) {
 								continue
 							}
 							if val, ok := resultMap[field.DBName]; ok {
-								fieldVal := db.Statement.ReflectValue.FieldByIndex(field.StructField.Index)
+								if field.Serializer != nil {
+									// Decode through the field's serializer, as gorm.Scan does.
+									pv := field.NewValuePool.Get()
+									if sc, ok := pv.(stdsql.Scanner); ok && sc.Scan(val) == nil {
+										_ = field.Set(db.Statement.Context, db.Statement.ReflectValue, pv)
+									}
+									field.NewValuePool.Put(pv)
+									continue
+								}
+								fieldVal := field.ReflectValueOf(db.Statement.Context, db.Statement.ReflectValue)
 								if fieldVal.CanAddr() {
 									valBytes, err := json.Marshal(val)
 									if err == nil {

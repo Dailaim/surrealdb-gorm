@@ -1,6 +1,7 @@
 package types
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"strings"
 	"time"
@@ -250,10 +251,54 @@ func ToSDKValue(v interface{}) interface{} {
 	case []byte, string, bool, nil:
 		return v
 	}
+	if dv, ok, err := ResolveValuer(v); ok {
+		if err != nil {
+			return nil
+		}
+		if _, again := dv.(driver.Valuer); again {
+			return toSDKComposite(dv)
+		}
+		return ToSDKValue(dv)
+	}
 	return toSDKComposite(v)
 }
 
-var cborMarshalerType = reflect.TypeOf((*cbor.Marshaler)(nil)).Elem()
+var (
+	cborMarshalerType = reflect.TypeOf((*cbor.Marshaler)(nil)).Elem()
+	valuerType        = reflect.TypeOf((*driver.Valuer)(nil)).Elem()
+	driverTypesPkg    = reflect.TypeOf(RecordID{}).PkgPath()
+)
+
+// ResolveValuer returns the driver.Value of v when v implements driver.Valuer
+// (sql.NullString, gorm.DeletedAt, GORM serializer fields, custom Valuers...),
+// with ok reporting whether v was resolved. Types that encode themselves for
+// SurrealDB are left alone (ok == false): this package's types, the SDK's
+// models and anything implementing cbor.Marshaler. A nil pointer resolves to nil.
+func ResolveValuer(v interface{}) (value interface{}, ok bool, err error) {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return nil, false, nil
+	}
+	t := rv.Type()
+	if !t.Implements(valuerType) {
+		return nil, false, nil
+	}
+	if t.Implements(cborMarshalerType) || reflect.PointerTo(t).Implements(cborMarshalerType) {
+		return nil, false, nil
+	}
+	base := t
+	for base.Kind() == reflect.Pointer {
+		base = base.Elem()
+	}
+	if base.PkgPath() == driverTypesPkg || strings.HasPrefix(base.PkgPath(), "github.com/surrealdb/surrealdb.go") {
+		return nil, false, nil
+	}
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil, true, nil
+	}
+	dv, err := v.(driver.Valuer).Value()
+	return dv, true, err
+}
 
 // toSDKComposite applies ToSDKValue to every element of a map or slice, so
 // driver types nested in parameters (a map passed to MERGE, the data map of
