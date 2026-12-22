@@ -1,0 +1,73 @@
+# surrealdb-gorm
+
+> GORM v2 driver for SurrealDB (v3.3+ and v4.x, WebSocket). Go module `github.com/dailaim/surrealdb-gorm/v2`, package name `surrealdb`. Use normal GORM calls (`db.Create`, `db.First`, `db.Where(...).Find`, `db.AutoMigrate`, `db.Transaction`) plus the helpers below for SurrealDB-only features. This file lists the one right way to do each task.
+
+Install and imports:
+
+```
+go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0
+```
+
+```go
+import (
+    surrealdb "github.com/dailaim/surrealdb-gorm/v2" // Open, New, Relate, Live, MigratorOf, errors, files
+    "github.com/dailaim/surrealdb-gorm/v2/models"    // BaseModel, Edge, EdgeBaseModel, SchemaFull
+    "github.com/dailaim/surrealdb-gorm/v2/types"     // RecordID, Link, SliceLink, Duration, DateTime, Decimal, UUID, Geometry*, File
+    "gorm.io/gorm"
+)
+```
+
+The v1 path `github.com/dailaim/surrealdb-gorm` (without `/v2`) is the old API; do not mix them.
+
+## Tasks
+
+- Connect: `db, err := gorm.Open(surrealdb.Open("ws://localhost:8000/rpc?namespace=app&database=app&username=root&password=root"), &gorm.Config{})`. Without credentials in a URL: `surrealdb.New(surrealdb.Config{Endpoint, Namespace, Database, Username, Password})`. Namespace/database are created if missing.
+- Context: `db.WithContext(ctx)`. Every helper takes a `*gorm.DB`; none takes a `context.Context`.
+- Model: embed `models.BaseModel` (ID `*types.RecordID`, CreatedAt, UpdatedAt, soft-delete DeletedAt). SCHEMAFULL table: add `func (T) SchemaFull() bool { return true }`. Schema: `db.AutoMigrate(&T{})`.
+- Create: `db.Create(&u)` sets `u.ID` (e.g. `users:8tc3a1x7qd9m2k0vbz5e`). Many rows in one INSERT: `surrealdb.CreateMany(db, &[]T{...})`.
+- Get by id: `db.First(&u, "id = ?", id)` where `id` is a `*types.RecordID`.
+- Build a record id: `types.NewRecordID("users", "john-doe")` (any id value, no escaping); from text: `types.ParseRecordID("users:⟨john-doe⟩")`; constants/tests: `types.MustRecordID(...)`. Text form: `id.String()`.
+- Query: `db.Where("age >= ?", 18).Order("name").Find(&users)`. Raw: `db.Raw("SELECT VALUE name FROM users WHERE age > ?", 18).Scan(&names)`, `db.Exec(...)`, `db.Raw(...).Rows()`. Placeholders are `?`; a slice bound to `?` expands to a list `(a, b, c)` (right for `IN ?`). Load whole models with the query builder (`Where`/`Find`), not `Raw`.
+- Record link field: `Author types.Link[Author]` (record<authors>), list: `types.SliceLink[Tag]`. Write by setting `.ID`; load with `db.Preload("Author")` (SurrealDB FETCH), then read `.Data`.
+- Graph edge table: a struct embedding `models.EdgeBaseModel[From, To]` (or `models.Edge[From, To]` without timestamps). Create one: `db.Create(&Follows{EdgeBaseModel: models.NewEdgeBaseModel[User, User](a.ID, b.ID)})` or `surrealdb.Relate(db, a.ID, "follows", b.ID, map[string]any{"since": time.Now()})` (data may be nil). Many-to-many via edges: `gorm:"many2many:follows;joinForeignKey:in;joinReferences:out"` and `db.Preload("Field")`.
+- SurrealDB schema features: `m := surrealdb.MigratorOf(db)`, then `m.DefineEvent`, `m.DefineAnalyzer` / `m.DefineSnowballAnalyzer` / `m.DefineEdgeNgramAnalyzer`, `m.AlterTable`, `m.AlterField`, `m.SetTableChangefeed`, `m.DefineBucket`, `m.DefineParam`, `m.DefineFunction`, `m.DefineSequence`, `m.DefineUser`, `m.Define("...")` / `m.Remove("...")` for anything else.
+- Indexes via tags: `gorm:"uniqueIndex"`; full-text `gorm:"index:idx_title,class:FULLTEXT,option:analyzer:english"` (define the analyzer first); vector `gorm:"type:array<float>;index:idx_emb,class:HNSW,option:dimension=768 dist=cosine"`; kNN: `vec, _ := json.Marshal(queryVec); db.Where("embedding <|5,100|> " + string(vec)).Find(&docs)` (a vector cannot be bound with `?`).
+- Field tags: `type:<surreal type>`, `value:<expr>` (computed), `assert:<expr>`, `flexible`, `readonly`, `permissions:<clause>`, `default:<value>`.
+- Live query: `live, err := surrealdb.Live(db.WithContext(ctx), "users", surrealdb.LiveOptions{})`; `defer live.Close()`; `for n := range live.Notifications() { n.Action /* LiveCreate, LiveUpdate, LiveDelete, LiveKilled */; n.Decode(&u) }`.
+- Transaction: `db.Transaction(func(tx *gorm.DB) error { ...use tx only... })` (native, interactive, read-your-own-writes; `surrealdb.Relate(tx, ...)` joins it). Raw SurrealQL batch: `surrealdb.Transaction(db, func(tx *surrealdb.Tx) error { tx.Exec(q, params); return tx.Err() })`.
+- Errors: `errors.Is(err, surrealdb.ErrUniqueViolation)` (also `ErrRecordExists`, `ErrSchemaViolation`, `ErrParse`, `ErrPermission`, `ErrTransactionConflict` — retry on that one). Not found: `gorm.ErrRecordNotFound`. Details: `var e *surrealdb.Error; errors.As(err, &e)` → `e.Op`, `e.Query`, `e.Detail`.
+- Files (SurrealDB v4, or v3 with `--allow-experimental files`): field `types.File`, pointer `types.NewFile("bucket", "/key")`; `m.DefineBucket("bucket", "memory")`; bytes via `surrealdb.PutFile`, `GetFile`, `FileHead`, `ListFiles(db, bucket, &surrealdb.ListFilesOptions{Prefix: ...})`, `CopyFile`, `RenameFile`, `DeleteFile`, `FileExists`.
+- Native types: `types.Duration` (duration), `types.DateTime` (datetime; `time.Time` also works), `types.Decimal`, `types.UUID`, `types.NewGeometryPoint(lon, lat)` and the other `types.NewGeometryX`, `types.Bytes`, `types.Regex`. Numbers from `map[string]any`: `types.ToInt64` / `ToFloat64` / `ToUint64`.
+- Debug SQL: `db.Debug()`. Query plan: `surrealdb.DialectorOf(db).ExplainQuery(ctx, sql, args...)`.
+
+## Do
+
+- Use `Order(...)` whenever the result order or a `Limit`/`Take`/`Find` subset matters: SurrealDB has no implicit order without `ORDER BY` (`First`/`Last` order by id).
+- Pass ids and values as `?` parameters; pass `*types.RecordID` values, not strings.
+- Use `types.Duration` for a SurrealDB `duration` field; a plain `time.Duration` is stored as an int of nanoseconds.
+- Use `class:HNSW` for vector indexes.
+- Embed exactly one of `models.BaseModel`, `models.Edge`, `models.EdgeBaseModel` per model.
+- Use `surrealdb.MigratorOf(db)` and `surrealdb.DialectorOf(db)` instead of type assertions on `db.Migrator()` / `db.Dialector`.
+
+## Don't
+
+- Don't build record-id strings by hand (`"users:" + id`, `type::record("users:...")`, `type::thing`): ids with `-` or digits-only strings need escaping; use `types.NewRecordID` / `ParseRecordID`.
+- Don't match error message text; use `errors.Is` with the sentinels.
+- Don't use `MTREE` indexes: removed in SurrealDB v3; the migrator rejects them.
+- Don't use `SEARCH ANALYZER` (v2 syntax); the migrator emits `FULLTEXT ANALYZER ... BM25` for `class:FULLTEXT`.
+- Don't write `BEGIN`/`COMMIT` yourself through `db.Exec`; use `db.Transaction` or `surrealdb.Transaction`.
+- Don't run `LIVE SELECT` through `db.Raw`; use `surrealdb.Live`.
+- Don't import the SDK (`github.com/surrealdb/surrealdb.go/v2`) for normal work; everything above goes through GORM and this package.
+- Don't use v1 names: `LiveSelect`, `KillLiveQuery`, `StringToRecordID`, `NewPoint`, `GeometryLine`, `MustInt64`, `RegisterCallbacks`, `SurrealTx`, `Relate(ctx, dialector, "a:1", "edge", "b:2")`, `db.Migrator().(surrealdb.Migrator)`, `db.Dialector.(*surrealdb.Dialector)`.
+
+## Docs
+
+- [README](https://github.com/dailaim/surrealdb-gorm/blob/main/README.md): full user guide with examples, upgrade notes from v1.
+- [AGENTS.md](https://github.com/dailaim/surrealdb-gorm/blob/main/AGENTS.md): internals and conventions for agents changing the driver itself.
+- [API reference](https://pkg.go.dev/github.com/dailaim/surrealdb-gorm/v2): package overview and runnable examples.
+- [CHANGELOG](https://github.com/dailaim/surrealdb-gorm/blob/main/CHANGELOG.md): v2.0.0 breaking changes.
+
+## Optional
+
+- [SurrealDB reference copies](https://github.com/dailaim/surrealdb-gorm/tree/main/docs/reference): SurrealQL and SDK docs kept in the repo (not in the Go module).
+- [SurrealDB docs](https://surrealdb.com/docs): upstream SurrealQL reference.

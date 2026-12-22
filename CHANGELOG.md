@@ -76,10 +76,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*surrealdb.Error` implements `Is`, classifying the server error by its
   structured kind or by the messages SurrealDB v3.3/v4.0 return, so callers no
   longer match on message text. Not found stays `gorm.ErrRecordNotFound`.
+- Docs: package overviews for pkg.go.dev (`doc.go` in every package), runnable
+  `Example*` functions, an `llms.txt` guide for AI assistants, and README
+  "Quick start" / "Upgrading from v1" sections.
 
 ### Changed
 
 - `gorm.io/gorm` updated from v1.31.1 to v1.31.2.
+- The copied SurrealDB reference docs (`doc-surrealql/`, `doc-sdk-golang/`,
+  `data-models/`, ...) moved to `docs/reference/`, a nested module, so they are
+  no longer in the module zip that `go get` downloads (~2.3 MB less).
 - **SurrealDB 4.x support: moved to `surrealdb.go/v2` (v2.0.1).** SDK v1 sends
   some values in encodings that SurrealDB 4.0 refuses (datetime as text, CBOR
   tag 0). Supported servers are now **v3.3+ and v4.x**; v3.1/v3.2 and v2.x are
