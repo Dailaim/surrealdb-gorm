@@ -5,12 +5,12 @@ import (
 	"gorm.io/gorm/callbacks"
 )
 
-// RowCallback backs db.Row() and db.Rows(). Now that QueryContext/QueryRowContext
+// rowCallback backs db.Row() and db.Rows(). Now that QueryContext/QueryRowContext
 // return real *sql.Row / *sql.Rows (see sqldriver.go), this executes the built
 // statement and stores the result in Statement.Dest — mirroring GORM's default
 // RowQuery, with one addition: it yields to edgeAssocCountCallback, which already
 // produced the result for many2many association counts.
-func RowCallback(db *gorm.DB) {
+func rowCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}

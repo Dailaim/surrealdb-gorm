@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer supported (the range of `surrealdb.go/v2`).
 - `class:MTREE` indexes now fail in `AutoMigrate` (removed in SurrealDB v3).
 - `class:FULLTEXT` indexes are created as `FULLTEXT ANALYZER <name> BM25`.
+- Internal GORM plumbing is no longer exported: `CreateCallback`,
+  `DeleteCallback`, `QueryCallback`, `RawCallback`, `RowCallback`,
+  `UpdateCallback`, `RegisterCallbacks` (called automatically by `gorm.Open`),
+  `SurrealTx` (the transaction `ConnPool`; use `db.Transaction` / `Transaction`)
+  and `DriverResult` (returned only as `sql.Result`).
 
 ### Changed
 

@@ -17,7 +17,7 @@ func (g GraphSelect) Name() string {
 }
 
 func (g GraphSelect) Build(builder clause.Builder) {
-	// Nothing – QueryCallback injects these directly into the SELECT expression.
+	// Nothing – queryCallback injects these directly into the SELECT expression.
 }
 
 func (g GraphSelect) MergeClause(c *clause.Clause) {

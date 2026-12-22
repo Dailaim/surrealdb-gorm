@@ -14,7 +14,7 @@ type EdgeIdentifiable[T any, U any] interface {
 }
 
 // EdgeRelation is a non-generic interface that edge models implement,
-// allowing CreateCallback to detect and route through InsertRelation.
+// allowing createCallback to detect and route through InsertRelation.
 type EdgeRelation interface {
 	EdgeIn() *types.RecordID
 	EdgeOut() *types.RecordID

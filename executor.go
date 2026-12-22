@@ -17,11 +17,11 @@ import (
 
 // txFromStatement returns the interactive transaction bound to the current GORM
 // statement, if one is open. It is nil-safe: a nil Statement yields (nil, false).
-func txFromStatement(db *gorm.DB) (*SurrealTx, bool) {
+func txFromStatement(db *gorm.DB) (*surrealTx, bool) {
 	if db == nil || db.Statement == nil {
 		return nil, false
 	}
-	txConn, ok := db.Statement.ConnPool.(*SurrealTx)
+	txConn, ok := db.Statement.ConnPool.(*surrealTx)
 	return txConn, ok
 }
 
@@ -225,12 +225,12 @@ func executeSQL(db *gorm.DB) {
 
 	// Execute
 	//
-	// If we're inside a GORM transaction, db.Statement.ConnPool is a *SurrealTx.
+	// If we're inside a GORM transaction, db.Statement.ConnPool is a *surrealTx.
 	// Route the query through the SDK transaction so every statement (read or
 	// write) participates in the same open transaction — giving read-your-own-writes.
 	var results *[]surrealdb.QueryResult[interface{}]
 	var err error
-	if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+	if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 		results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 	} else {
 		results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)

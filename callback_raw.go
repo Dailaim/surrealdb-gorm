@@ -2,7 +2,7 @@ package surrealdb
 
 import "gorm.io/gorm"
 
-func RawCallback(db *gorm.DB) {
+func rawCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}

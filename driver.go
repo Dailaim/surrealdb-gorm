@@ -14,15 +14,16 @@ import (
 	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
-type DriverResult struct {
+// driverResult is the sql.Result returned by ExecContext.
+type driverResult struct {
 	Rows int64
 }
 
-func (DriverResult) LastInsertId() (int64, error) {
+func (driverResult) LastInsertId() (int64, error) {
 	return 0, nil
 }
 
-func (d DriverResult) RowsAffected() (int64, error) {
+func (d driverResult) RowsAffected() (int64, error) {
 	return d.Rows, nil
 }
 
@@ -48,7 +49,7 @@ func (dialector *Dialector) ExecContext(ctx context.Context, query string, args 
 						if _, err := surrealdb.InsertRelation[interface{}](ctx, dialector.Conn, rel); err != nil {
 							return nil, &Error{Op: "relate", Query: query, Err: err}
 						}
-						return DriverResult{Rows: 1}, nil
+						return driverResult{Rows: 1}, nil
 					}
 				}
 			}
@@ -85,7 +86,7 @@ func (dialector *Dialector) ExecContext(ctx context.Context, query string, args 
 		}
 	}
 
-	return DriverResult{Rows: count}, nil
+	return driverResult{Rows: count}, nil
 }
 
 // rewriteExecSQL applies the SurrealQL translations shared by the shared
