@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// SurrealMapToStruct populates a struct from a map, respecting GORM tags for column names.
+// surrealMapToStruct populates a struct from a map, respecting GORM tags for column names.
 // It fallbacks to JSON tag or field name if GORM tag is missing or not found in map.
-func SurrealMapToStruct(dest interface{}, data interface{}) error {
+func surrealMapToStruct(dest interface{}, data interface{}) error {
 	// If data is bytes, unmarshal to map first (or direct to struct if simple)
 	// But we need to handle the map keys manually.
 

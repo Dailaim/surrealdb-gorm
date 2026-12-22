@@ -26,8 +26,8 @@ func (l *Link[T]) UnmarshalJSON(data []byte) error {
 	// Si el primer caracter es '{', es un objeto
 	if len(data) > 0 && data[0] == '{' {
 		var obj T
-		// Use SurrealMapToStruct to respect GORM tags
-		if err := SurrealMapToStruct(&obj, data); err == nil {
+		// Use surrealMapToStruct to respect GORM tags
+		if err := surrealMapToStruct(&obj, data); err == nil {
 			l.Data = &obj
 			// Aquí podrías extraer el ID del objeto si tu struct T tiene campo ID
 			if getter, ok := any(&obj).(Identifiable); ok {
@@ -76,8 +76,8 @@ func (l *Link[T]) Scan(value interface{}) error {
 	// 2. Si empieza con '{', es un objeto (FETCH realizado)
 	if len(data) > 0 && data[0] == '{' {
 		var obj T
-		// Usamos SurrealMapToStruct para respetar tags de GORM (column:...)
-		if err := SurrealMapToStruct(&obj, data); err != nil {
+		// Usamos surrealMapToStruct para respetar tags de GORM (column:...)
+		if err := surrealMapToStruct(&obj, data); err != nil {
 			return err
 		}
 		l.Data = &obj
@@ -91,7 +91,7 @@ func (l *Link[T]) Scan(value interface{}) error {
 
 	// 3. Not an object: treat it as the record ID string (e.g. "book:123").
 	// l.ID may be nil at this point, so always allocate before writing to it
-	// (StringToRecordID has a pointer receiver and would panic on a nil receiver).
+	// (parseInto has a pointer receiver and would panic on a nil receiver).
 	if l.ID == nil {
 		l.ID = &RecordID{}
 	}
@@ -99,9 +99,9 @@ func (l *Link[T]) Scan(value interface{}) error {
 	// JSON string first and fall back to the raw bytes.
 	var idString string
 	if err := json.Unmarshal(data, &idString); err == nil {
-		return l.ID.StringToRecordID(idString)
+		return l.ID.parseInto(idString)
 	}
-	return l.ID.StringToRecordID(string(data))
+	return l.ID.parseInto(string(data))
 }
 
 // Value implementa driver.Valuer (Escritura hacia la BD)

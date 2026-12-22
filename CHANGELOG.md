@@ -46,6 +46,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `connection` package is no longer needed. `Close` is idempotent and kills the
   query on the server; cancelling the context from `db.WithContext(ctx)` does
   the same.
+- `types.RecordID.String()` (and its JSON form) now escapes like SurrealDB:
+  `user:⟨john-doe⟩`, `article:⟨10⟩` (string id) vs `article:10` (int id).
+  `types.ParseRecordID` follows the same SurrealQL rules: `user:42` gives an
+  `int64` id, `⟨...⟩`/backtick-escaped ids are unescaped, and unescaped ids
+  that SurrealDB could not parse (`user:john-doe`) are rejected.
+- Removed the `(*types.RecordID).StringToRecordID` method; use
+  `types.ParseRecordID` (or `types.NewRecordID`).
+- Geometry constructors renamed to match their types (GeoJSON names):
+  `NewPoint` → `NewGeometryPoint`, `NewLineString` → `NewGeometryLineString`,
+  `NewPolygon` → `NewGeometryPolygon`, `NewMultiPoint` → `NewGeometryMultiPoint`,
+  `NewMultiLineString` → `NewGeometryMultiLineString`,
+  `NewMultiPolygon` → `NewGeometryMultiPolygon`; type `GeometryLine` →
+  `GeometryLineString`.
+- Removed `types.MustFloat64`, `types.MustInt64`, `types.MustUint64`,
+  `types.SafeIntFromFloat64` and `types.IsSurrealNumber`; `types.SurrealMapToStruct`
+  is now internal. `types.ToInt64` / `ToFloat64` / `ToUint64` remain.
+- `ListFiles(db, bucket, opts)` takes `*surrealdb.ListFilesOptions{Prefix, Start, Limit}`
+  instead of `map[string]interface{}`.
+
+- `types.NewRecordID(table, id)` builds a `*types.RecordID` from any id value
+  (string ids need no escaping) and `types.MustRecordID("user:⟨john-doe⟩")`
+  parses or panics, for constants and tests.
 
 ### Changed
 
