@@ -213,7 +213,7 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 	if res.Status != "OK" {
 		return nil, newStatusError("query", query, res.Status, res.Result)
 	}
-	return newRows(res.Result), nil
+	return newRowsFor(query, res.Result), nil
 }
 
 func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
