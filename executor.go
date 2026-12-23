@@ -1,6 +1,7 @@
 package surrealdb
 
 import (
+	"context"
 	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 
 	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
@@ -71,6 +73,14 @@ func pluckValue(t reflect.Type, v interface{}) (reflect.Value, bool) {
 		return reflect.Value{}, false
 	}
 	elem := reflect.New(t)
+	_, isJSON := elem.Interface().(json.Unmarshaler)
+	if sc, ok := elem.Interface().(stdsql.Scanner); ok && !isJSON {
+		// A custom scanner type decodes the driver value itself.
+		if dv, ok := asDriverValue(v); ok && sc.Scan(dv) == nil {
+			return elem.Elem(), true
+		}
+		elem = reflect.New(t)
+	}
 	if err := json.Unmarshal(vb, elem.Interface()); err == nil {
 		return elem.Elem(), true
 	}
@@ -107,14 +117,136 @@ func asDriverValue(v interface{}) (interface{}, bool) {
 	return nil, false
 }
 
+// unwrapInterfaceDest handles a destination that is a pointer to an
+// interface{} holding the real destination: Statement.Dest is replaced by a
+// pointer to the held value for decoding, and the returned func puts the
+// decoded value back into the interface and restores Statement.Dest. nil when
+// there is nothing to unwrap.
+func unwrapInterfaceDest(db *gorm.DB) func() {
+	orig := db.Statement.Dest
+	p := reflect.ValueOf(orig)
+	if p.Kind() != reflect.Pointer || p.IsNil() || p.Elem().Kind() != reflect.Interface || p.Elem().IsNil() {
+		return nil
+	}
+	inner := p.Elem().Elem()
+	if inner.Kind() == reflect.Pointer {
+		db.Statement.Dest = inner.Interface()
+		return func() { db.Statement.Dest = orig }
+	}
+	np := reflect.New(inner.Type())
+	np.Elem().Set(inner)
+	db.Statement.Dest = np.Interface()
+	return func() {
+		p.Elem().Set(np.Elem())
+		db.Statement.Dest = orig
+	}
+}
+
+// scanIntoField decodes a JSON-decoded result value into an addressable field
+// that implements sql.Scanner without implementing json.Unmarshaler
+// (sql.NullInt64, sql.NullString, custom scanner types): it gets a
+// database/sql driver value, as with any SQL driver. It reports whether it
+// handled the field.
+func scanIntoField(fieldVal reflect.Value, val interface{}) bool {
+	ptr := fieldVal.Addr().Interface()
+	sc, ok := ptr.(stdsql.Scanner)
+	if !ok {
+		return false
+	}
+	if _, isJSON := ptr.(json.Unmarshaler); isJSON {
+		return false
+	}
+	dv := val
+	if f, ok := val.(float64); ok && f == float64(int64(f)) {
+		dv = int64(f) // JSON numbers decode as float64
+	}
+	if s, ok := val.(string); ok {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			dv = t
+		}
+	}
+	if v, ok := asDriverValue(dv); ok {
+		return sc.Scan(v) == nil
+	}
+	return false
+}
+
+// isNilValue reports whether v is nil or a nil pointer.
+func isNilValue(v interface{}) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// destSchema returns the GORM schema of a destination struct type: the
+// statement's schema when it is the model, otherwise the type parsed on its
+// own (a smaller struct in Scan/Find). nil when t is not a model struct.
+func destSchema(db *gorm.DB, t reflect.Type) *schema.Schema {
+	if sch := db.Statement.Schema; sch != nil && sch.ModelType == t {
+		return sch
+	}
+	if t == timeType || reflect.PointerTo(t).Implements(scannerType) {
+		return nil
+	}
+	parsed := &gorm.Statement{DB: db}
+	if err := parsed.Parse(reflect.New(t).Interface()); err != nil {
+		return nil
+	}
+	return parsed.Schema
+}
+
+// assignSchemaFields sets the fields of the struct rv from one result row m
+// (JSON-decoded), by GORM column name. Serializer fields are decoded through
+// their serializer, as gorm.Scan does; the others through encoding/json.
+func assignSchemaFields(ctx context.Context, sch *schema.Schema, rv reflect.Value, m map[string]interface{}) {
+	for _, field := range sch.Fields {
+		if field.DBName == "" {
+			continue
+		}
+		val, ok := m[field.DBName]
+		if !ok {
+			continue
+		}
+		if field.Serializer != nil {
+			pv := field.NewValuePool.Get()
+			if sc, ok := pv.(stdsql.Scanner); ok && sc.Scan(val) == nil {
+				_ = field.Set(ctx, rv, pv)
+			}
+			field.NewValuePool.Put(pv)
+			continue
+		}
+		fieldVal := field.ReflectValueOf(ctx, rv)
+		if !fieldVal.CanAddr() {
+			continue
+		}
+		if val == nil {
+			// NULL / NONE: the zero value, as a SQL driver scans NULL.
+			fieldVal.Set(reflect.Zero(fieldVal.Type()))
+			continue
+		}
+		if scanIntoField(fieldVal, val) {
+			continue
+		}
+		if valBytes, err := json.Marshal(val); err == nil {
+			_ = json.Unmarshal(valBytes, fieldVal.Addr().Interface())
+		}
+	}
+}
+
 func executeSQL(db *gorm.DB) {
 	dialector := db.Dialector.(*Dialector)
+	noteStatement(db)
+	// `id` compared with plain integer keys → record ids (autoincrement.go).
+	mapKeyComparisons(db)
 	sql := db.Statement.SQL.String()
 
 	// Emit the final SurrealQL to GORM's logger so db.Debug(), slow-query
 	// logging, and error logging all work. `sql` is captured by reference, so
 	// the closure reports the fully-rewritten statement regardless of which
 	// return path fires.
+	defer reportResult(db)
 	begin := time.Now()
 	defer func() {
 		db.Logger.Trace(db.Statement.Context, begin, func() (string, int64) {
@@ -138,8 +270,15 @@ func executeSQL(db *gorm.DB) {
 	// Replace SQL value lists `IN ($p1,$p2)` with SurrealQL arrays.
 	sql = rewriteInLists(sql)
 
+	// many2many association queries: JOIN join_table → IN (subquery).
+	sql = rewriteJoinTable(sql, dialector)
+	sql = unwrapSubqueryKeys(sql, dialector, actualTable)
+
 	// SQL aggregates → SurrealQL (count(*) → count(), sum → math::sum, …).
 	isCount := isAggregateSelect(sql)
+	if statementKeyKind(db) == keyInteger {
+		sql = rewriteIDAggregates(sql) // max(id) is the largest integer key
+	}
 	sql = rewriteAggregates(sql)
 
 	// Rewrite count queries
@@ -257,6 +396,7 @@ func executeSQL(db *gorm.DB) {
 
 	vars := db.Statement.Vars
 	params := make(map[string]interface{})
+	isUpdate := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sql)), "UPDATE ")
 	for i, v := range vars {
 		if rid, ok := v.(*TypesM.RecordID); ok && rid != nil {
 			native := rid.RecordID
@@ -272,7 +412,13 @@ func executeSQL(db *gorm.DB) {
 			params[fmt.Sprintf("p%d", i+1)] = rid
 			continue
 		}
-		params[fmt.Sprintf("p%d", i+1)] = TypesM.ToSDKValue(v)
+		sv := TypesM.ToSDKValue(v)
+		if isUpdate && isNilValue(sv) {
+			// SET col = NULL: in SurrealDB a nullable field is option<T>, which
+			// takes NONE (unset) but rejects NULL.
+			sv = &sdkModels.CustomNil{}
+		}
+		params[fmt.Sprintf("p%d", i+1)] = sv
 	}
 
 	// SQL LIKE → string::matches with a regex parameter (needs the params).
@@ -334,6 +480,13 @@ func executeSQL(db *gorm.DB) {
 		}
 
 		if db.Statement.Dest != nil && count > 0 {
+			// Find(&v) with v an interface{} holding the real destination
+			// (&User{} or []User{}): decode into that.
+			if restore := unwrapInterfaceDest(db); restore != nil {
+				defer restore()
+			}
+			// users:5 → 5 for tables (and destinations) keyed by a plain value.
+			res.Result = dialector.unwrapRecordKeys(res.Result, destKeyKind(db))
 			var dataToUnmarshal interface{} = res.Result
 
 			destVal := reflect.ValueOf(db.Statement.Dest)
@@ -400,32 +553,39 @@ func executeSQL(db *gorm.DB) {
 			if err == nil {
 				_ = json.Unmarshal(bytes, db.Statement.Dest)
 
-				// Only when the destination is the model itself: a smaller
-				// struct (Scan/Pluck into a DTO) has different field indexes.
-				if db.Statement.Schema != nil && destVal.Kind() == reflect.Struct &&
-					db.Statement.ReflectValue.IsValid() && db.Statement.ReflectValue.Type() == db.Statement.Schema.ModelType {
-					var resultMap map[string]interface{}
-					if err := json.Unmarshal(bytes, &resultMap); err == nil {
-						for _, field := range db.Statement.Schema.Fields {
-							if field.DBName == "" {
-								continue
-							}
-							if val, ok := resultMap[field.DBName]; ok {
-								if field.Serializer != nil {
-									// Decode through the field's serializer, as gorm.Scan does.
-									pv := field.NewValuePool.Get()
-									if sc, ok := pv.(stdsql.Scanner); ok && sc.Scan(val) == nil {
-										_ = field.Set(db.Statement.Context, db.Statement.ReflectValue, pv)
+				// encoding/json matches keys to Go field names, not to GORM
+				// column names (`owner_id` → OwnerID, embedded structs,
+				// serializers): set every field through the destination's
+				// GORM schema, for a struct and for each element of a slice.
+				switch destVal.Kind() {
+				case reflect.Struct:
+					if sch := destSchema(db, destVal.Type()); sch != nil {
+						var resultMap map[string]interface{}
+						if err := json.Unmarshal(bytes, &resultMap); err == nil {
+							assignSchemaFields(db.Statement.Context, sch, destVal, resultMap)
+						}
+					}
+				case reflect.Slice, reflect.Array:
+					et := destVal.Type().Elem()
+					for et.Kind() == reflect.Pointer {
+						et = et.Elem()
+					}
+					if et.Kind() != reflect.Struct {
+						break
+					}
+					if sch := destSchema(db, et); sch != nil {
+						var resultMaps []map[string]interface{}
+						if err := json.Unmarshal(bytes, &resultMaps); err == nil {
+							for i := 0; i < destVal.Len() && i < len(resultMaps); i++ {
+								elem := destVal.Index(i)
+								for elem.Kind() == reflect.Pointer {
+									if elem.IsNil() {
+										break
 									}
-									field.NewValuePool.Put(pv)
-									continue
+									elem = elem.Elem()
 								}
-								fieldVal := field.ReflectValueOf(db.Statement.Context, db.Statement.ReflectValue)
-								if fieldVal.CanAddr() {
-									valBytes, err := json.Marshal(val)
-									if err == nil {
-										_ = json.Unmarshal(valBytes, fieldVal.Addr().Interface())
-									}
+								if elem.Kind() == reflect.Struct {
+									assignSchemaFields(db.Statement.Context, sch, elem, resultMaps[i])
 								}
 							}
 						}

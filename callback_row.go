@@ -43,7 +43,14 @@ func rowCallback(db *gorm.DB) {
 		return
 	}
 
+	// Plain integer keys (gorm.Model): `id = 5` → the record id, max(id) →
+	// the largest integer key (autoincrement.go).
+	noteStatement(db)
+	mapKeyComparisons(db)
 	sql := db.Statement.SQL.String()
+	if statementKeyKind(db) == keyInteger {
+		sql = rewriteIDAggregates(sql)
+	}
 	if isRows, ok := db.Get("rows"); ok && isRows.(bool) {
 		db.Statement.Settings.Delete("rows")
 		db.Statement.Dest, db.Error = db.Statement.ConnPool.QueryContext(

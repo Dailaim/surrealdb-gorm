@@ -100,6 +100,7 @@ func updateCallback(db *gorm.DB) {
 
 	if db.Statement.SQL.Len() == 0 {
 		db.Statement.SQL.Grow(180)
+		coerceConditionValues(db.Statement)
 
 		// A struct model whose primary key is set is updated by record id
 		// (`UPDATE $id SET ...`): no table scan, and it works for every
@@ -124,6 +125,9 @@ func updateCallback(db *gorm.DB) {
 			if len(set) == 0 {
 				return // nothing to update
 			}
+			// Like GORM: the SET list belongs to this call only, a chained
+			// .UpdateColumn(...) computes its own.
+			defer delete(db.Statement.Clauses, "SET")
 			db.Statement.AddClause(set)
 		}
 

@@ -45,6 +45,15 @@
 // After db.Create(&u), u.ID holds the generated record id (users:…). Look a
 // record up with db.First(&u, "id = ?", id).
 //
+// gorm.Model (an integer auto-increment ID) works as-is, alongside BaseModel
+// models: the record id is the integer (users:1), allocated from a per-table
+// SurrealDB sequence (<table>_id_seq) in the same statement as the insert and
+// written back to u.ID. db.First(&u, 1), Where("id IN ?", ids),
+// Delete(&User{}, 1), plain integer foreign keys, association saving and
+// Preload of belongs-to / has-one / has-many / many2many relations behave as
+// with GORM on SQL. Use gorm.Model for portable GORM code, BaseModel for
+// SurrealDB-native ids, record links and graph edges.
+//
 // # Record ids
 //
 // Never build "table:id" strings by hand. Use [types.NewRecordID] (any id

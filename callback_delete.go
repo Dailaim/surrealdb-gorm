@@ -113,6 +113,7 @@ func deleteCallback(db *gorm.DB) {
 
 	if db.Statement.SQL.Len() == 0 {
 		db.Statement.SQL.Grow(100)
+		coerceConditionValues(db.Statement)
 
 		// The records addressed by the value being deleted (db.Delete(&p),
 		// db.Delete(&[]T{...})) — by record id, see record_key.go. Without a
@@ -150,12 +151,25 @@ func deleteCallback(db *gorm.DB) {
 			// Soft delete: set deleted_at on records that are not already
 			// deleted. (GORM's SoftDeleteDeleteClause would build a second
 			// WHERE, so the statement is assembled here.)
+			// The deletion time comes from GORM's NowFunc and is written into
+			// the value too (as GORM does), so u.DeletedAt is set after
+			// db.Delete(&u).
 			db.Statement.Clauses["UPDATE"] = clause.Clause{Name: "UPDATE", Expression: what}
-			set := clause.Set{{Column: clause.Column{Name: "deleted_at"}, Value: clause.Expr{SQL: "time::now()"}}}
+			now := db.Statement.DB.NowFunc()
+			deletedAt := "deleted_at"
+			if f := db.Statement.Schema.LookUpField("DeletedAt"); f != nil && f.DBName != "" {
+				deletedAt = f.DBName
+			}
+			set := clause.Set{{Column: clause.Column{Name: deletedAt}, Value: now}}
 			if f := db.Statement.Schema.LookUpField("UpdatedAt"); f != nil && f.DBName != "" {
 				set = append(set, clause.Assignment{Column: clause.Column{Name: f.DBName}, Value: clause.Expr{SQL: "time::now()"}})
 			}
 			db.Statement.AddClause(set)
+			if rv := reflect.Indirect(db.Statement.ReflectValue); rv.Kind() == reflect.Struct && rv.CanAddr() {
+				if f := db.Statement.Schema.LookUpField(deletedAt); f != nil {
+					_ = f.Set(db.Statement.Context, rv, now) // best effort, like a RETURNING
+				}
+			}
 			// Only live records, with the user's OR conditions grouped
 			// (`(a OR b) AND deleted_at IS NULL`, NONE included by executeSQL).
 			addSoftDeleteQueryClause(db.Statement)

@@ -75,11 +75,55 @@ unescaped `users:john-doe` is rejected. Never build `type::record("t:id")` /
 rejects `type::record("user:john-doe")`).
 
 Primary key → record id (`record_key.go`): a RecordID PK is the record id; any
-other PK value `v` is stored at `table:v` (ints as int64, so a future uint PK maps
-to `table:1`), a composite PK at `table:[a, b]`. Update/Delete/Save/OnConflict
-address records by that id (`UPDATE $id`, `DELETE $id`, `INSERT ... ON DUPLICATE
-KEY UPDATE` in `upsert.go`); reads/`WHERE id = v` on non-RecordID `id` keys are
-not mapped yet.
+other PK value `v` is stored at `table:v` (ints as int64: `users:1`), a
+composite PK at `table:[a, b]`. Update/Delete/Save/OnConflict address records
+by that id (`UPDATE $id`, `DELETE $id`, `INSERT ... ON DUPLICATE KEY UPDATE` in
+`upsert.go`).
+
+### Id model: RecordID models and gorm.Model side by side
+
+Two kinds of models coexist (`autoincrement.go`):
+
+- **RecordID models** (`models.BaseModel`, `ID *types.RecordID`): the id is a
+  record id, random unless set. Unchanged by the integer-key support.
+- **Plain-key models** (`gorm.Model`, `ID uint|int|int64`, string `id` PKs):
+  the record id is `table:key`. `autoIncrementField(sch)` is the single
+  integer PK with GORM's AutoIncrement flag (GORM sets it for an integer `ID`).
+  - **Allocation**: `createRecords`/`CreateMany` → `insertWithSequence`: one
+    query `DEFINE SEQUENCE IF NOT EXISTS <table>_id_seq START 1; LET $sg_free =
+    <n × sequence::nextval> filtered by !record::exists; LET $data = rows with
+    ids; IF enough { INSERT … } ELSE { NONE }; $sg_free`. If explicit ids took
+    some values, it retries asking for twice as many (bounded). Works inside
+    interactive transactions (it is a plain query on the tx). Sequences are
+    never rolled back (gaps). The id is written back with `field.Set`
+    (`->:false` fields are skipped); map creates get `map["id"] = int64`.
+  - **Registry**: `Dialector.keyTables` (`noteSchema`/`noteStatement`, called by
+    AutoMigrate and every callback) remembers how each table is keyed, so raw
+    reads (`sqldriver.go`) and FETCHed records can map `users:5` back to `5`
+    (`unwrapRecordKeys`) without a model.
+  - **Reads**: `executeSQL` unwraps record ids of plain-key tables before
+    decoding, then assigns every field through the destination's GORM schema
+    (`assignSchemaFields`: column names, not JSON names; `sql.Scanner` fields get
+    driver values). Pluck/Scan into `[]uint` and `Rows()` see plain ints.
+  - **Conditions**: `mapKeyComparisons` rewrites the *vars* of `id <op> $pN` /
+    `id IN (...)` to `table:N` (table = qualifier, else the FROM of the
+    enclosing (sub)query, else the statement table; composite keys skipped),
+    so `optimizeFindByID(List)` then turns them into direct record access.
+    `max/min/sum/avg(id)` aggregate `record::id(id)` (`rewriteIDAggregates`).
+    `unwrapSubqueryKeys` makes `fk IN (SELECT id ...)` / `id IN (SELECT fk ...)`
+    compare keys. `coerceConditionValues` turns ints compared with Go-string
+    fields (polymorphic `owner_id`) into strings and expands composite
+    `(a, b) IN ((..))` into OR-of-AND.
+  - **Associations**: GORM's own `SaveBeforeAssociations`/`SaveAfterAssociations`/
+    `DeleteBeforeAssociations` and `Preload` callbacks are registered
+    (`register.go`); `beginAssociationTx` opens GORM's default transaction only
+    for statements on models with relationships (the driver no longer forces
+    `SkipDefaultTransaction`). Many2many through an *edge* table is omitted from
+    them (`saveAssociations`) and keeps the RELATE / graph path. Many2many
+    association queries (`JOIN join_table ON ...`) become `IN (SELECT VALUE fk
+    FROM join_table WHERE ...)` (`rewriteJoinTable`).
+- A Go `string` field that GORM types as int (a FK following an integer PK)
+  is defined as `string` by `DataTypeOf`.
 
 Numbers: `types.ToInt64` / `ToFloat64` / `ToUint64` coerce whatever numeric Go
 type a schemaless result holds.
@@ -223,8 +267,15 @@ an edge model instead emits `RELATE in -> table -> out SET ...` (`callback_creat
 
 ### Fetch (Preload)
 
-`FETCH` is SurrealDB's native graph traversal. The driver implements GORM
-`Preload` using native `FETCH out` / `FETCH in` where possible. However,
+`handlePreloadAsFetch` splits the preloads: GORM relationships (belongs-to,
+has-one, has-many, polymorphic, many2many with a join table) stay in
+`Statement.Preloads` for GORM's foreign-key preloader (`gorm:preload`, one
+`WHERE fk IN (...)` query per relation, any key type); record-link fields
+(`types.Link`/`SliceLink`) become `FETCH`, and many2many through an edge table a
+graph traversal in the SELECT list.
+
+`FETCH` is SurrealDB's native graph traversal. The driver implements those
+`Preload`s using native `FETCH out` / `FETCH in` where possible. However,
 SurrealDB FETCH has cardinality limits (returns only the first related record
 for 1:N edges). Tests that need bulk graph operations use native `SELECT ... FETCH`
 or raw queries instead of GORM Preload.
@@ -380,7 +431,10 @@ m.SetTableSchemaFull("users")
 | `callback_delete.go` | GORM DELETE callback (conditional WHERE for global deletes) |
 | `callback_update.go` | GORM UPDATE callback |
 | `callback_query.go` / `callback_raw.go` / `callback_row.go` | SELECT / raw / Row(s) callbacks |
-| `callback_preload.go` / `callback_edge.go` | Preload-as-FETCH, edge association callbacks |
+| `callback_preload.go` / `callback_edge.go` | Preload split (GORM FK preloader / FETCH / edge traversal), edge association callbacks |
+| `autoincrement.go` | Integer auto-increment keys (gorm.Model): sequence allocation (`insertWithSequence`), key-table registry, `id` condition mapping, record id → key on reads, condition coercion |
+| `join_rewrite.go` | many2many join-table `JOIN` → `IN (subquery)`, key unwrapping in `IN (SELECT ...)` subqueries |
+| `record_key.go` | Primary key → record id mapping (`table:key`) |
 | `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (CONCURRENTLY; HNSW vector; MTREE returns an error), GORM Migrator methods (`DropTable`, `GetTables`, `ColumnTypes`, columns, indexes) |
 | `migrator_info.go` / `datatype.go` | DEFAULT tag → SurrealQL, parsing `INFO FOR TABLE` definitions; SQL type names → SurrealDB types |
 | `define.go` | `DefineParam`/`Function`/`Sequence`/`User` + generic `Define`/`Remove` |

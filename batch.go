@@ -10,6 +10,7 @@ import (
 	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormSchema "gorm.io/gorm/schema"
 )
 
@@ -91,6 +92,41 @@ func CreateMany(db *gorm.DB, models interface{}) error {
 			}
 		}
 		objects = append(objects, obj)
+	}
+
+	// Integer auto-increment key (gorm.Model): ids from the table's sequence,
+	// allocated in the same statement (autoincrement.go).
+	if autoInc := autoIncrementField(s); autoInc != nil {
+		need := make([]bool, len(objects))
+		for i, obj := range objects {
+			var k interface{}
+			if v, ok := obj[autoInc.DBName]; ok && v != nil {
+				k = recordKeyValue(v)
+			}
+			delete(obj, "id")
+			if k == nil {
+				need[i] = true
+				delete(obj, autoInc.DBName)
+				continue
+			}
+			obj["id"] = &sdkModels.RecordID{Table: tableName, ID: k}
+		}
+		records, ids, err := insertWithSequence(db, dialector, tableName, autoInc.DBName, objects, need, clause.OnConflict{}, false, s)
+		if err != nil {
+			return err
+		}
+		records = asRecordList(dialector.unwrapRecordKeys(records, keyInteger))
+		if b, merr := json.Marshal(records); merr == nil {
+			_ = json.Unmarshal(b, models)
+		}
+		for i := 0; i < val.Len(); i++ {
+			if need[i] && autoInc.Readable {
+				if err := autoInc.Set(ctx, val.Index(i), ids[i]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 
 	table := sdkModels.Table(tableName)

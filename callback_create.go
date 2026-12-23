@@ -37,6 +37,7 @@ func createCallback(db *gorm.DB) {
 	// Trace the create to GORM's logger so it shows under db.Debug() like the
 	// query/update/delete paths. Creates go through the SDK, not executeSQL, so
 	// we synthesize a descriptive statement.
+	defer reportResult(db)
 	begin := time.Now()
 	defer func() {
 		db.Logger.Trace(db.Statement.Context, begin, func() (string, int64) {
@@ -345,6 +346,13 @@ func createRecords(db *gorm.DB, d *Dialector) {
 				return
 			}
 			if ok {
+				if field != nil && field.IndirectFieldType.Kind() == reflect.String {
+					// An integer for a string field (a polymorphic owner id
+					// set from a map / clause.Set): store the field's type.
+					if s, isInt := integerAsString(sv); isInt {
+						sv = s
+					}
+				}
 				row[col.Name] = sv
 			}
 		}
@@ -401,8 +409,12 @@ func createRecords(db *gorm.DB, d *Dialector) {
 	// (its column is still written as a field). Rows without one get a
 	// server-generated id.
 	recordIDPK := stmt.Schema == nil || hasRecordIDPrimaryKey(stmt.Schema)
+	// An integer auto-increment primary key (gorm.Model): rows without an id
+	// get one from the table's sequence (autoincrement.go).
+	autoInc := autoIncrementField(stmt.Schema)
 	ids := make([]*sdkModels.RecordID, len(rows))
-	keyed := false
+	need := make([]bool, len(rows))
+	keyed, allocate := false, false
 	for i, row := range rows {
 		var id *sdkModels.RecordID
 		if i < len(elems) {
@@ -411,7 +423,22 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		if id == nil {
 			id = recordIDOf(row[pkName])
 		}
+		if id == nil && isMap && !recordIDPK && len(stmt.Schema.PrimaryFields) == 1 {
+			// A map value names a plain primary key (integer, string): the
+			// record goes to table:key, as for a struct.
+			pk := stmt.Schema.PrimaryFields[0]
+			if v, ok := row[pk.DBName]; ok && v != nil && !reflect.ValueOf(v).IsZero() {
+				if k := recordKeyValue(v); k != nil {
+					id = &sdkModels.RecordID{Table: stmt.Table, ID: k}
+				}
+			}
+		}
 		if id == nil {
+			if autoInc != nil {
+				need[i], allocate = true, true
+				delete(row, autoInc.DBName)
+				delete(row, "id")
+			}
 			continue
 		}
 		ids[i], keyed = id, true
@@ -425,6 +452,37 @@ func createRecords(db *gorm.DB, d *Dialector) {
 
 	var records []interface{}
 	switch {
+	case allocate:
+		for i, id := range ids {
+			if id != nil {
+				rows[i]["id"] = id
+			}
+		}
+		recs, newIDs, err := insertWithSequence(db, d, stmt.Table, autoInc.DBName, rows, need, onConflict, hasConflict, stmt.Schema)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+		records = recs
+		db.RowsAffected = int64(len(records))
+		mapDests := createMapDests(stmt.Dest)
+		for i := range rows {
+			if !need[i] {
+				continue
+			}
+			ids[i] = &sdkModels.RecordID{Table: stmt.Table, ID: newIDs[i]}
+			if !autoInc.Readable {
+				continue // `gorm:"->:false"`: the id is not read back
+			}
+			if i < len(elems) {
+				if err := autoInc.Set(stmt.Context, elems[i], newIDs[i]); err != nil {
+					db.AddError(err)
+					return
+				}
+			} else if i < len(mapDests) {
+				mapDests[i][autoInc.DBName] = newIDs[i]
+			}
+		}
 	case hasConflict || (multi && keyed):
 		for i, id := range ids {
 			if id != nil {
@@ -505,6 +563,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 	if isMap || stmt.Schema == nil {
 		return
 	}
+	conflictUpdate := hasConflict && !onConflict.DoNothing
 	byID := make(map[string]interface{}, len(records))
 	for _, r := range records {
 		if m, ok := r.(map[string]interface{}); ok {
@@ -525,7 +584,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		if rec != nil {
 			// A mapped primary key is already in the value; the stored `id`
 			// is the record id, not the key.
-			writeBackRecord(stmt, e, rec, ids[i] != nil && !recordIDPK)
+			writeBackRecord(stmt, e, rec, ids[i] != nil && !recordIDPK, conflictUpdate)
 		}
 	}
 }
@@ -624,8 +683,10 @@ func asRecordList(v interface{}) []interface{} {
 // field by field through the schema, so embedded structs (with or without a
 // prefix, by value or by pointer) are handled. Serializer fields keep their Go
 // value: what is stored is their serialized form. With skipKey, the primary
-// key fields and the `id` field are left as they are.
-func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{}, skipKey bool) {
+// key fields and the `id` field are left as they are; with onlyZero, only
+// fields that are still zero in rv are set (an upsert that updated an
+// existing record keeps the values the caller sent, as with GORM on SQL).
+func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{}, skipKey, onlyZero bool) {
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return
@@ -644,7 +705,7 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{},
 		return
 	}
 	for _, field := range stmt.Schema.Fields {
-		if field.DBName == "" || field.Serializer != nil {
+		if field.DBName == "" || field.Serializer != nil || !field.Readable {
 			continue
 		}
 		if skipKey && (field.PrimaryKey || field.DBName == "id") {
@@ -657,6 +718,9 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{},
 		fv := field.ReflectValueOf(stmt.Context, rv)
 		if !fv.CanAddr() {
 			continue
+		}
+		if onlyZero && !fv.IsZero() {
+			continue // the caller's value stays (GORM returns only db-generated values)
 		}
 		_ = json.Unmarshal(raw, fv.Addr().Interface())
 	}
