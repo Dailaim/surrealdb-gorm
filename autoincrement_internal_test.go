@@ -51,8 +51,8 @@ func TestAutoIncrementField(t *testing.T) {
 		{&aiUser{}, true, keyInteger},
 		{&aiInt64{}, true, keyInteger},
 		{&aiNoAuto{}, false, keyInteger},
-		{&aiCode{}, false, keyUnknown}, // key column is not `id`
-		{&aiComposite{}, false, keyUnknown},
+		{&aiCode{}, false, keyUnknown},         // key column is not `id`
+		{&aiComposite{}, true, keyCompositeID}, // ID + Lang: t:[1, 'en'], id is part 0
 		{&aiRecord{}, false, keyRecord},
 	}
 	for _, c := range cases {

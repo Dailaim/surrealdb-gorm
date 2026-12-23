@@ -267,12 +267,21 @@ func executeSQL(db *gorm.DB) {
 	// Replace <> with !=
 	sql = strings.ReplaceAll(sql, "<>", "!=")
 
+	// SQL EXISTS (subquery) → IN (SELECT VALUE …) / array::len (exists_rewrite.go).
+	sql = rewriteExists(sql)
+
 	// Replace SQL value lists `IN ($p1,$p2)` with SurrealQL arrays.
 	sql = rewriteInLists(sql)
 
 	// many2many association queries: JOIN join_table → IN (subquery).
+	// Composite keys: row-value IN → array membership (assoc_rewrite.go).
+	sql = rewriteTupleIn(sql, dialector, actualTable)
+	sql = rewriteMultiKeyJoin(sql, dialector)
 	sql = rewriteJoinTable(sql, dialector)
 	sql = unwrapSubqueryKeys(sql, dialector, actualTable)
+	sql = stringifySubqueryKeys(sql, db.Statement)
+	// `id` of a composite-key table is one part of its array record id.
+	sql = compositeIDRefs(sql, dialector, actualTable)
 
 	// SQL aggregates → SurrealQL (count(*) → count(), sum → math::sum, …).
 	isCount := isAggregateSelect(sql)
@@ -448,7 +457,7 @@ func executeSQL(db *gorm.DB) {
 	if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 		results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 	} else {
-		results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
+		results, err = queryRetrying(db, dialector.Conn, sql, params) // tx_retry.go
 	}
 	if err != nil {
 		db.AddError(&Error{Op: "query", Query: sql, Err: err})
@@ -477,6 +486,10 @@ func executeSQL(db *gorm.DB) {
 		if count == 0 && db.Statement.RaiseErrorOnNotFound {
 			db.AddError(gorm.ErrRecordNotFound)
 			return
+		}
+
+		if count == 0 {
+			resetEmptySliceDest(db, sql)
 		}
 
 		if db.Statement.Dest != nil && count > 0 {
@@ -563,6 +576,9 @@ func executeSQL(db *gorm.DB) {
 						var resultMap map[string]interface{}
 						if err := json.Unmarshal(bytes, &resultMap); err == nil {
 							assignSchemaFields(db.Statement.Context, sch, destVal, resultMap)
+							if fullRowSelectRe.MatchString(sql) {
+								zeroMissingFields(db.Statement.Context, sch, destVal, resultMap)
+							}
 						}
 					}
 				case reflect.Slice, reflect.Array:

@@ -28,7 +28,7 @@ func registerCallbacks(db *gorm.DB) {
 	db.Callback().Create().After("gorm:save_before_associations").Register("gorm:create", createCallback)
 	db.Callback().Create().After("gorm:create").Register("gorm:save_after_associations", saveAssociations(callbacks.SaveAfterAssociations(true)))
 	db.Callback().Create().After("gorm:save_after_associations").Register("gorm:after_create", callbacks.AfterCreate)
-	db.Callback().Create().After("gorm:after_create").Register("gorm:commit_or_rollback_transaction", callbacks.CommitOrRollbackTransaction)
+	db.Callback().Create().After("gorm:after_create").Register("gorm:commit_or_rollback_transaction", commitOrRetry(func(db *gorm.DB) { db.Callback().Create().Execute(db) }))
 
 	// ── Update ──────────────────────────────────────────────────────────────
 	// SetupUpdateReflectValue ensures db.Statement.ReflectValue points to the
@@ -40,7 +40,7 @@ func registerCallbacks(db *gorm.DB) {
 	db.Callback().Update().After("gorm:save_before_associations").Register("gorm:update", updateCallback)
 	db.Callback().Update().After("gorm:update").Register("gorm:save_after_associations", saveAssociations(callbacks.SaveAfterAssociations(false)))
 	db.Callback().Update().After("gorm:save_after_associations").Register("gorm:after_update", callbacks.AfterUpdate)
-	db.Callback().Update().After("gorm:after_update").Register("gorm:commit_or_rollback_transaction", callbacks.CommitOrRollbackTransaction)
+	db.Callback().Update().After("gorm:after_update").Register("gorm:commit_or_rollback_transaction", commitOrRetry(func(db *gorm.DB) { db.Callback().Update().Execute(db) }))
 
 	// ── Delete ──────────────────────────────────────────────────────────────
 	db.Callback().Delete().Register("gorm:begin_transaction", beginAssociationTx)
@@ -50,7 +50,7 @@ func registerCallbacks(db *gorm.DB) {
 	db.Callback().Delete().After("surreal:edge_assoc_delete").Register("surreal:edge_assoc_replace", edgeAssocReplaceCallback)
 	db.Callback().Delete().After("surreal:edge_assoc_replace").Register("gorm:delete", deleteCallback)
 	db.Callback().Delete().After("gorm:delete").Register("gorm:after_delete", callbacks.AfterDelete)
-	db.Callback().Delete().After("gorm:after_delete").Register("gorm:commit_or_rollback_transaction", callbacks.CommitOrRollbackTransaction)
+	db.Callback().Delete().After("gorm:after_delete").Register("gorm:commit_or_rollback_transaction", commitOrRetry(func(db *gorm.DB) { db.Callback().Delete().Execute(db) }))
 
 	// ── Row (used internally by GORM for association counts, etc.) ───────────
 	db.Callback().Row().Register("surreal:edge_assoc_count", edgeAssocCountCallback)
@@ -106,6 +106,9 @@ func beginAssociationTx(db *gorm.DB) {
 		return
 	}
 	callbacks.BeginTransaction(db)
+	if _, started := db.InstanceGet("gorm:started_transaction"); started {
+		snapshotForRetry(db) // for commitOrRetry (tx_retry.go)
+	}
 }
 
 // saveAssociations runs one of GORM's association callbacks with the

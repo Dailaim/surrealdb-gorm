@@ -17,6 +17,7 @@ import (
 // rewrites; the database/sql bridge (db.Row/db.Rows, see sqldriver.go) uses
 // this. params are the bound $pN values; rewriteLike adds its own.
 func rewriteSQLText(sql string, params map[string]interface{}) string {
+	sql = rewriteExists(sql)
 	sql = rewriteInLists(sql)
 	isCount := isAggregateSelect(sql)
 	sql = rewriteAggregates(sql)
@@ -91,7 +92,7 @@ func wordAt(s string, i int, w string) bool {
 }
 
 // trailingClauseKeywords end a WHERE condition at the top level.
-var trailingClauseKeywords = []string{"ORDER BY", "GROUP BY", "GROUP ALL", "SPLIT", "LIMIT", "START", "FETCH", "TIMEOUT", "PARALLEL", "EXPLAIN"}
+var trailingClauseKeywords = []string{"ORDER BY", "GROUP BY", "GROUP ALL", "SPLIT", "LIMIT", "START", "FETCH", "TIMEOUT", "PARALLEL", "EXPLAIN", "RETURN"}
 
 // topLevelIndex returns the index of the first of the keywords that appears in
 // s outside quotes and parentheses, or -1.
