@@ -74,3 +74,11 @@ Kept minimal and marked `surrealdb-gorm adaptation` in the code:
 
 Tests that call `DropTable`/`DB.DB()` themselves still exercise the driver and
 fail accordingly.
+
+## not_applicable.txt
+
+Tests that check SQL-only behaviour SurrealDB cannot have (exact SQL text, the
+`varchar` type name, JOIN views…). Each line is `<Test><TAB><reason>`. `run.sh`
+never runs them and reports them as `N/A`. A test is only added here after an
+adaptation in the driver was attempted and turned out impossible or wrong;
+GORM's tests themselves are never edited.

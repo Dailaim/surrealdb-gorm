@@ -13,6 +13,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 label=${1:-}
 out=${OUT:-$(mktemp -d)}
 expected=$here/expected_failures.txt
+# not_applicable.txt: "<Test>\t<reason>". Those tests are never run (they test
+# SQL-only behaviour; see the file for each reason) and are reported as N/A.
+not_applicable=$here/not_applicable.txt
 : "${SURREALDB_DSN:?set SURREALDB_DSN}"
 # GORM's suite assumes an empty database: tables outside RunMigrations' list
 # survive between runs and make results order-dependent. Use a fresh database
@@ -34,11 +37,13 @@ expected_for_label() {
 # Known crashers (panic / fatal error kill the whole test binary) are skipped in
 # the main run and executed one by one afterwards.
 skip=$(expected_for_label | awk -F'\t' '$2=="CRASH"{print $1}' | paste -sd'|')
+na=$(grep -v '^#' "$not_applicable" 2>/dev/null | awk -F'\t' 'NF>=2 {print $1}' | paste -sd'|')
 i=0
 while :; do
 	i=$((i + 1))
 	args=(-test.v -test.count=1 -test.timeout=30m)
-	[ -n "$skip" ] && args+=("-test.skip=^($skip)\$")
+	skipre=$(printf '%s\n%s\n' "$na" "$skip" | grep -v '^$' | paste -sd'|')
+	[ -n "$skipre" ] && args+=("-test.skip=^($skipre)\$")
 	"$out/gorm.test" "${args[@]}" >"$out/run$i.log" 2>&1
 	if tail -n 3 "$out/run$i.log" | grep -qE '^(PASS|FAIL)$' && ! grep -qE '^(panic:|fatal error:)' "$out/run$i.log"; then
 		break
@@ -61,6 +66,9 @@ for t in ${skip//|/ }; do
 	else
 		status "$out/single-$t.log" | grep "^$t	" >>"$out/results.tsv" || echo "$t	CRASH" >>"$out/results.tsv"
 	fi
+done
+for t in ${na//|/ }; do
+	echo "$t	N/A" >>"$out/results.tsv"
 done
 sort -o "$out/results.tsv" "$out/results.tsv"
 
