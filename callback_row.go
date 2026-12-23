@@ -45,6 +45,9 @@ func rowCallback(db *gorm.DB) {
 
 	// Plain integer keys (gorm.Model): `id = 5` → the record id, max(id) →
 	// the largest integer key (autoincrement.go).
+	if !translateSQLDialect(db) { // aliases, CASE, COALESCE (dialect_rewrite.go)
+		return
+	}
 	noteStatement(db)
 	mapKeyComparisons(db)
 	sql := db.Statement.SQL.String()

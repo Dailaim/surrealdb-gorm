@@ -90,6 +90,9 @@ func queryCallback(db *gorm.DB) {
 		return
 	}
 
+	if !translateSQLDialect(db) { // aliases, CASE, COALESCE (dialect_rewrite.go)
+		return
+	}
 	noteStatement(db)
 	mapKeyComparisons(db) // before the record-id optimizations look at the vars
 	if !hasJoinPlan(db) { // a join query reads a derived row set, not the table
@@ -546,8 +549,8 @@ func optimizeFindByID(db *gorm.DB) {
 					sql = strings.ReplaceAll(sql, "WHERE id = $p1", "")
 					sql = strings.ReplaceAll(sql, "AND id = $p1 AND ", "AND")
 
-					sql = strings.ReplaceAll(sql, fmt.Sprintf("ORDER BY %s.`id`", quotedTable), "")
-					sql = strings.ReplaceAll(sql, "ORDER BY `id`", "")
+					// One record: drop the ordering by id (Last's ORDER BY … DESC too).
+					sql = regexp.MustCompile("ORDER BY (?:"+regexp.QuoteMeta(quotedTable)+`\.)?`+"`id`"+`(?:\s+(?:ASC|DESC)\b)?`).ReplaceAllString(sql, "")
 
 					sql = strings.ReplaceAll(sql, "  ", " ")
 

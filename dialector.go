@@ -422,10 +422,18 @@ func (dialector *Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement
 	writer.WriteString(fmt.Sprintf("$p%d", len(stmt.Vars)))
 }
 
+// QuoteTo writes str as a backticked identifier. Like GORM's other dialects,
+// a dotted name is a path: "gorm.user" → `gorm`.`user` (a schema-qualified
+// table, see dialect_rewrite.go); parts already backticked are kept as is.
 func (dialector *Dialector) QuoteTo(writer clause.Writer, str string) {
-	writer.WriteByte('`')
-	writer.WriteString(str)
-	writer.WriteByte('`')
+	for i, part := range splitIdentPath(str) {
+		if i > 0 {
+			writer.WriteByte('.')
+		}
+		writer.WriteByte('`')
+		writer.WriteString(strings.ReplaceAll(part, "`", "\\`"))
+		writer.WriteByte('`')
+	}
 }
 
 // Explain renders sql with its $pN placeholders replaced by vars as SurrealQL

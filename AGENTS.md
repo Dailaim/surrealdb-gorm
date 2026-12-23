@@ -486,6 +486,7 @@ m.SetTableSchemaFull("users")
 | `result_scan.go` | Result decoding: a `gorm.Rows` over the SDK values fed to `gorm.Scan` (as for SQL rows); `assignResult` is the one value → destination conversion (Scanner, serializer, map, NULL/NONE reset) |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()`; the `*sql.DB` of `db.DB()` (`Close` closes the connection) |
 | `sql_rewrite.go` / `in_lists.go` | Text-level SQL → SurrealQL rewrites applied to every statement (`NOT` → `!(…)`, `LIKE` → `string::matches`, aggregates, `GROUP ALL`, `IS NULL` also NONE, `IN (…)` lists/subqueries); `rewriteSQLText` is the statement-independent set |
+| `dialect_rewrite.go` | Token-based (quote/bracket-aware, no regex) SQL dialect translation run first on every statement (`translateSQLDialect`): table and FROM-subquery aliases (`u.col` → `col`, correlated → `$parent.col`; `Statement.Table` back to the real table), `CASE` → `IF`, `COALESCE`/`IFNULL` → `??`, `schema.table`, ids for raw `INSERT` into integer-keyed tables; `ErrUnsupportedSQL` |
 | `explain.go` | `Dialector.Explain` (`$pN` → SurrealQL literals, for `ToSQL`/logs), DryRun Create SQL |
 | `batch.go` | `CreateMany()` for native SurrealDB batch INSERT |
 | `callback_create.go` | GORM CREATE callback with CBOR serialization |
