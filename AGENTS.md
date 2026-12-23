@@ -444,6 +444,7 @@ m.SetTableSchemaFull("users")
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |
 | `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
 | `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
+| `query.go` | `Query` / `QueryAs` / `ResultAs`: raw SurrealQL, one typed `StatementResult` per statement (NONE kept, ints int64), tx routing incl. PrepareStmt |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()`; the `*sql.DB` of `db.DB()` (`Close` closes the connection) |
 | `sql_rewrite.go` / `in_lists.go` | Text-level SQL → SurrealQL rewrites applied to every statement (`NOT` → `!(…)`, `LIKE` → `string::matches`, aggregates, `GROUP ALL`, `IS NULL` also NONE, `IN (…)` lists/subqueries); `rewriteSQLText` is the statement-independent set |
 | `explain.go` | `Dialector.Explain` (`$pN` → SurrealQL literals, for `ToSQL`/logs), DryRun Create SQL |
@@ -551,6 +552,22 @@ err := surrealdb.CreateMany(db, &users)
 
 ---
 
+## Raw SurrealQL with typed results (`query.go`)
+
+`surrealdb.Query(db, sql, vars) (QueryResults, error)` sends the text as is
+(no SQL → SurrealQL rewrites, no PrepareStmt cache) on the open transaction of
+`db` if any (`queryTx` also unwraps `gorm.PreparedStmtTX/DB`), else on
+`Dialector.Conn`, with `db.Statement.Context`. It asks the SDK for
+`QueryResult[cbor.RawMessage]` and decodes each statement itself
+(`decodeQueryValue`): the SDK's cbor.2 decoder (`surrealcbor.NewV2()`, which
+also reads plain CBOR), except that NONE (tag 6) becomes `models.None` (the SDK
+turns it into nil) and plain ints become `int64` (a cbor.2 u64 stays
+`uint64`). The raw bytes are kept for `ResultAs[T]` / `QueryAs[T]`. Returned
+error = the call failed (`res` nil); statement failures go to
+`StatementResult.Err` as `*Error{Op: "query", Status: "ERR", Detail: msg, Err: *sdk.QueryError}`.
+Tests: `query_internal_test.go` (unit), `test/query_api_test.go` (integration).
+The protocol adapter's `query` op is a direct mapping of it.
+
 ## Errors
 
 Every query failure is a `*surrealdb.Error` (`errors.go`). `(*Error).Is`
@@ -572,8 +589,9 @@ against the message so it still maps to `ErrUniqueViolation`):
 | `ErrThrown` | kind `Thrown`; `An error occurred: ...` (also wrapped as `Error while processing event e: ...`) |
 | `ErrQueryTimeout` | kind `Query` + detail `TimedOut`; `... because it exceeded the timeout` |
 | `ErrTableNotFound` | kind `NotFound` + detail `Table`; `The table 'x' does not exist` |
+| `ErrNotExecuted` | detail `NotExecuted`; `The query was not executed due to a failed/cancelled transaction` (statements a failed BEGIN/COMMIT block abandoned; only `Query` shows them) |
 
-The last three (`classifyLate`) are tried only when none of the first six
+The last four (`classifyLate`) are tried only when none of the first six
 match, so adding them changed no existing classification. Statement errors
 carry only a message: surrealdb.go v2.0.1's `QueryError` drops the `kind` and
 `details` the server sends with each failed statement (v3.3+). Not found stays

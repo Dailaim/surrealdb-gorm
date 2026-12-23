@@ -63,6 +63,13 @@ var (
 	// undefined table instead of returning no rows). A missing row is
 	// gorm.ErrRecordNotFound, not this.
 	ErrTableNotFound = errors.New("surrealdb: table does not exist")
+
+	// ErrNotExecuted: the statement did not run because an earlier statement
+	// of its BEGIN ... COMMIT block failed, or the block was cancelled ("The
+	// query was not executed due to a failed transaction"). Look for the
+	// statement that failed with another error: it is the cause. Only
+	// multi-statement text (surrealdb.Query) reports it.
+	ErrNotExecuted = errors.New("surrealdb: statement not executed")
 )
 
 // Error is a structured error returned by the SurrealDB driver. It preserves the
@@ -102,8 +109,8 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Is reports whether the error belongs to the class of the sentinel target
 // (ErrUniqueViolation, ErrRecordExists, ErrSchemaViolation, ErrParse,
-// ErrPermission, ErrTransactionConflict, ErrThrown, ErrQueryTimeout or
-// ErrTableNotFound). An error belongs to one class at most.
+// ErrPermission, ErrTransactionConflict, ErrThrown, ErrQueryTimeout,
+// ErrTableNotFound or ErrNotExecuted). An error belongs to one class at most.
 func (e *Error) Is(target error) bool {
 	if e == nil || target == nil {
 		return false
@@ -161,6 +168,8 @@ func wrapError(op, query string, err error) error {
 //	The query was not executed because it exceeded the timeout: 50ms
 //	    (kind "Query", detail kind "TimedOut")                              → ErrQueryTimeout
 //	The table 'x' does not exist (kind "NotFound", detail kind "Table")      → ErrTableNotFound
+//	The query was not executed due to a failed transaction
+//	    (kind "Query", detail kind "NotExecuted")                          → ErrNotExecuted
 func classifyError(detail string, err error) error {
 	var se *sdk.ServerError
 	if err != nil && errors.As(err, &se) {
@@ -195,8 +204,8 @@ func classifyError(detail string, err error) error {
 }
 
 // classifyLate matches the classes added after the first six (ErrThrown,
-// ErrQueryTimeout, ErrTableNotFound). They are only tried when classifyError
-// found none of the first six, so an error those matched keeps its class: a
+// ErrQueryTimeout, ErrTableNotFound, ErrNotExecuted). They are only tried
+// when classifyError found none of the first six, so an error those matched keeps its class: a
 // THROW whose text quotes another error ("An error occurred: Database record
 // `t:1` already exists") stays ErrRecordExists, as before ErrThrown existed.
 // se is the server's structured error, nil for a statement error.
@@ -209,6 +218,8 @@ func classifyLate(msg string, se *sdk.ServerError) error {
 			return ErrQueryTimeout
 		case se.Kind == sdk.KindNotFound && detailKindOf(se.Details) == "Table":
 			return ErrTableNotFound
+		case detailKindOf(se.Details) == "NotExecuted":
+			return ErrNotExecuted
 		}
 	}
 	switch {
@@ -220,6 +231,8 @@ func classifyLate(msg string, se *sdk.ServerError) error {
 		return ErrQueryTimeout
 	case strings.Contains(msg, "The table '") && strings.Contains(msg, "' does not exist"):
 		return ErrTableNotFound
+	case strings.Contains(msg, "The query was not executed due to a "):
+		return ErrNotExecuted
 	}
 	return nil
 }

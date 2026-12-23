@@ -2,7 +2,7 @@
 // (github.com/surrealdb/surrealdb-protocol, conformance/README.md). It reads
 // the runner's requests from stdin and answers on stdout, one JSON object per
 // line, and implements every op through the surrealdb-gorm driver's public
-// API: gorm.Open(surrealdb.New(Config)), db.Raw(...).Rows(), db.Begin(),
+// API: gorm.Open(surrealdb.New(Config)), surrealdb.Query, db.Begin(),
 // surrealdb.Live, ... Ops the driver has no API for answer Unsupported, so the
 // runner reports them as skips. It never talks to the SDK directly: the point
 // is to measure the driver.
@@ -19,7 +19,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -342,16 +341,10 @@ func (a *adapter) scope(op string, args map[string]json.RawMessage) (*gorm.DB, e
 	return a.handle(op)
 }
 
-var leadingKeyword = regexp.MustCompile(`^\s*([A-Za-z]+)`)
-
-func firstKeyword(stmt string) string {
-	m := leadingKeyword.FindStringSubmatch(stmt)
-	if m == nil {
-		return ""
-	}
-	return strings.ToUpper(m[1])
-}
-
+// query runs the text with surrealdb.Query, the driver's API for raw
+// SurrealQL with one typed result per statement: the op's exact shape. A
+// failed statement is reported in its place; a failure of the whole call
+// (parse error, finished transaction) fails the op.
 func (a *adapter) query(args map[string]json.RawMessage) (any, error) {
 	var sqlText string
 	str(args, "sql", &sqlText)
@@ -371,102 +364,19 @@ func (a *adapter) query(args map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts := splitStatements(sqlText)
-	for _, s := range stmts {
-		switch firstKeyword(s) {
-		case "BEGIN", "COMMIT", "CANCEL":
-			// db.Raw reports one result (the first statement's); a block can
-			// only be reported statement by statement if it is split, and a
-			// split block is no longer one transaction.
-			return nil, unsupported("the driver reports one result per call; a BEGIN ... COMMIT block cannot be split into per-statement calls")
-		}
-	}
-	results := make([]any, 0, len(stmts))
-	for _, s := range stmts {
-		val, err := runStatement(gdb, s, vars)
-		if err != nil {
-			if isStatementError(err) {
-				results = append(results, map[string]any{"ok": false, "error": toErrorInfo(err)})
-				continue
-			}
-			// A failure of the whole call (parse error, closed transaction...).
-			return nil, err
-		}
-		results = append(results, map[string]any{"ok": true, "result": val})
-	}
-	return results, nil
-}
-
-// runStatement runs one statement with db.Raw(...).Rows() and rebuilds its
-// value from the rows the driver returns.
-func runStatement(gdb *gorm.DB, stmt string, vars map[string]any) (any, error) {
-	q, used := namedSQL(stmt, vars)
-	var tx *gorm.DB
-	if len(used) > 0 {
-		tx = gdb.Raw(q, used)
-	} else {
-		tx = gdb.Raw(q)
-	}
-	rows, err := tx.Rows()
+	res, err := surrealdb.Query(gdb, sqlText, vars)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	out := []any{}
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, err
-		}
-		if len(cols) == 1 && cols[0] == "value" {
-			out = append(out, encodeTyped(vals[0]))
+	results := make([]any, len(res))
+	for i, r := range res {
+		if r.Err != nil {
+			results[i] = map[string]any{"ok": false, "error": toErrorInfo(r.Err)}
 			continue
 		}
-		row := make(map[string]any, len(cols))
-		for i, c := range cols {
-			row[c] = encodeTyped(vals[i])
-		}
-		out = append(out, row)
+		results[i] = map[string]any{"ok": true, "result": encodeTyped(markU64(r.Result))}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// The driver hands every result over as rows. A statement that returns a
-	// single value (RETURN, ... ONLY ...) comes back as one row: report the row.
-	if kw := firstKeyword(stmt); kw == "RETURN" || onlyRe.MatchString(stmt) {
-		switch len(out) {
-		case 0:
-			return nil, nil
-		case 1:
-			return out[0], nil
-		}
-	}
-	return out, nil
-}
-
-var onlyRe = regexp.MustCompile(`(?i)\bONLY\b`)
-
-// namedSQL rewrites each $name of a query variable to GORM's named-argument
-// syntax (@name) and returns the variables it uses, so they are bound by
-// db.Raw(sql, map[string]any{...}).
-func namedSQL(stmt string, vars map[string]any) (string, map[string]any) {
-	used := map[string]any{}
-	for name, v := range vars {
-		re := regexp.MustCompile(`\$` + regexp.QuoteMeta(name) + `\b`)
-		if re.MatchString(stmt) {
-			stmt = re.ReplaceAllString(stmt, "@"+name)
-			used[name] = v
-		}
-	}
-	return stmt, used
+	return results, nil
 }
 
 // --- transactions -----------------------------------------------------------
@@ -586,17 +496,6 @@ func (a *adapter) nextNotification(args map[string]json.RawMessage) (any, error)
 
 // --- errors -----------------------------------------------------------------
 
-// isStatementError reports whether err is the failure of one statement in a
-// query response (as opposed to the whole call).
-func isStatementError(err error) bool {
-	var qe *sdk.QueryError
-	if errors.As(err, &qe) {
-		return true
-	}
-	var de *surrealdb.Error
-	return errors.As(err, &de) && de.Status != "" && de.Status != "OK"
-}
-
 // toErrorInfo maps an error from the driver to the protocol's error shape. The
 // server's structured error (kind, details, code), when the driver exposes it
 // through its *surrealdb.Error chain, wins; otherwise the driver's sentinel
@@ -648,6 +547,8 @@ func toErrorInfo(err error) errorInfo {
 		return errorInfo{Kind: "Query", Message: msg, Details: map[string]any{"kind": "TimedOut"}}
 	case errors.Is(err, surrealdb.ErrTableNotFound):
 		return errorInfo{Kind: "NotFound", Message: msg, Details: map[string]any{"kind": "Table"}}
+	case errors.Is(err, surrealdb.ErrNotExecuted):
+		return errorInfo{Kind: "Query", Message: msg, Details: map[string]any{"kind": "NotExecuted"}}
 	}
 	// Not one of the classes the driver recognises: it exposes no kind.
 	return errorInfo{Kind: "Unclassified", Message: msg}

@@ -157,6 +157,7 @@ case errors.Is(err, surrealdb.ErrTransactionConflict):
 | `surrealdb.ErrThrown` | a SurrealQL `THROW` ran (statement, `DEFINE FUNCTION` or `DEFINE EVENT`); the thrown text is in `err.Error()` | `An error occurred: ...` |
 | `surrealdb.ErrQueryTimeout` | the statement ran past its `TIMEOUT` (a `context` deadline is `context.DeadlineExceeded`) | `... because it exceeded the timeout: 50ms` |
 | `surrealdb.ErrTableNotFound` | read from a table that was never defined (SurrealDB 3+ errors instead of returning no rows) | `The table 'x' does not exist` |
+| `surrealdb.ErrNotExecuted` | a statement abandoned because an earlier statement of its `BEGIN ... COMMIT` block failed (only `surrealdb.Query` reports it) | `The query was not executed due to a failed transaction` |
 | `gorm.ErrRecordNotFound` | `First`/`Take`/`Last` found no row | — |
 
 Table `PERMISSIONS` clauses never raise `ErrPermission`: SurrealDB silently filters the records instead.
@@ -638,6 +639,59 @@ for rows.Next() {
 ```
 
 Columns are derived from the first document's keys.
+
+---
+
+## Typed Raw SurrealQL (`surrealdb.Query`)
+
+`db.Raw` hands the first statement's result over as GORM rows: right for
+scanning records into structs, lossy for everything else. For SurrealQL that
+rows cannot express — multi-statement scripts (`LET`, `IF`, `BEGIN ... COMMIT`),
+`RETURN` of arrays and scalars, graph traversals, record ids and `NONE` that
+must keep their types — use `surrealdb.Query`: one result per statement, typed
+as SurrealDB sent it.
+
+```go
+res, err := surrealdb.Query(db.WithContext(ctx), `
+    LET $p = CREATE person CONTENT $data;
+    RETURN $p.id;
+    RETURN [3];
+    RETURN NONE`, map[string]any{"data": map[string]any{"name": "Ana"}})
+if err != nil {
+    return err // the call failed (connection, parse error, finished tx): nothing ran
+}
+if err := res.Err(); err != nil {
+    return err // one or more statements failed; errors.Is works on it
+}
+id := res[1].Result.(models.RecordID) // record ids stay record ids
+arr := res[2].Result.([]any)          // []any{int64(3)}: an array stays an array
+_ = res[3].Result == models.None      // NONE is models.None, NULL is nil
+```
+
+(`models` here is `github.com/surrealdb/surrealdb.go/v2/pkg/models`.)
+
+- Each `StatementResult` has `Status` (`"OK"`/`"ERR"`), `Time` (server time),
+  `Result` (SDK types: `models.RecordID`, `models.CustomDateTime`,
+  `models.DecimalString`, ...; ints are `int64`, floats `float64`; SurrealDB 4
+  sized numbers keep their kind) and `Err` (a `*surrealdb.Error`, classified by
+  the sentinels: `ErrThrown`, `ErrQueryTimeout`, `ErrTableNotFound`,
+  `ErrNotExecuted` for statements abandoned by a failed `BEGIN ... COMMIT`, ...).
+- Decode into Go types with `surrealdb.ResultAs[T](res[i])`, or run and decode
+  the last statement in one call:
+
+```go
+ids, err := surrealdb.QueryAs[[]models.RecordID](db,
+    "SELECT VALUE id FROM person WHERE age > $min", map[string]any{"min": 18})
+n, err := surrealdb.QueryAs[int](db, "RETURN count(SELECT * FROM person)", nil)
+```
+
+- `vars` are converted like any bound parameter (`time.Time`, `*types.RecordID`,
+  `types.Duration`, ...). Called with the `tx` of `db.Transaction(...)`, the
+  statements run in that transaction.
+
+When to use which: **`db.Raw(...).Scan(&structs)`** to load records into
+structs (GORM column mapping, integer ids of `gorm.Model`); **`surrealdb.Query`**
+for multi-statement or raw typed results.
 
 ---
 

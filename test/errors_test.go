@@ -27,6 +27,7 @@ var allSentinels = []error{
 	surrealdb.ErrThrown,
 	surrealdb.ErrQueryTimeout,
 	surrealdb.ErrTableNotFound,
+	surrealdb.ErrNotExecuted,
 }
 
 // assertSentinel checks that err matches want, no other sentinel, and is still

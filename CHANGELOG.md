@@ -79,6 +79,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`surrealdb.Query(db, sql, vars)`** runs raw SurrealQL and returns one
+  `StatementResult` per statement (`Status`, `Time`, `Result`, `Err`), with
+  SurrealDB's types kept: arrays stay arrays, record ids are `models.RecordID`
+  with typed keys, NONE (`models.None`) is distinct from NULL (`nil`), ints are
+  `int64`. A failed statement has its own `Err` (classified by the sentinels);
+  only a failure of the whole call (connection, parse error, finished
+  transaction) is returned as the error. `QueryResults.Err()` joins the
+  statement errors; `ResultAs[T]` and `QueryAs[T]` decode into Go types. It
+  respects `db.WithContext` and runs inside `db.Transaction`. Use it for
+  multi-statement / typed results; `db.Raw` stays the way to scan into structs.
+- Sentinel `ErrNotExecuted`: a statement abandoned because an earlier statement
+  of its `BEGIN ... COMMIT` block failed (or the block was cancelled).
 - Sentinel errors `ErrThrown` (a SurrealQL `THROW`, also from a function or a
   `DEFINE EVENT`), `ErrQueryTimeout` (a statement past its `TIMEOUT`) and
   `ErrTableNotFound` (a read from a table that was never defined, which

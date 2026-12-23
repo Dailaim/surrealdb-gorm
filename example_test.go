@@ -322,3 +322,41 @@ func ExampleTransaction() {
 		log.Fatal(err)
 	}
 }
+
+// Query runs raw SurrealQL and returns every statement's result with
+// SurrealDB's types; use it where db.Raw's rows cannot express the result.
+// A failed statement has its own Err; the returned error means the call
+// itself failed and nothing ran.
+func ExampleQuery() {
+	db, err := gorm.Open(surrealdb.Open(
+		"ws://localhost:8000/rpc?namespace=app&database=app&username=root&password=root",
+	), &gorm.Config{})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	res, err := surrealdb.Query(db, `
+		LET $p = CREATE person CONTENT $data;
+		RETURN $p.id;
+		RETURN [1, 2, 3];
+		THROW 'not allowed'`,
+		map[string]any{"data": map[string]any{"name": "Ana", "born": time.Now()}})
+	if err != nil {
+		log.Fatal(err) // connection or parse error: no statement ran
+	}
+	for i, r := range res {
+		fmt.Println(i, r.Status, r.Time, r.Result, r.Err)
+	}
+	if errors.Is(res.Err(), surrealdb.ErrThrown) {
+		fmt.Println("a statement threw")
+	}
+
+	// Decode one statement's result into a Go type.
+	id, err := surrealdb.ResultAs[*types.RecordID](res[1])
+	nums, err := surrealdb.ResultAs[[]int](res[2])
+	fmt.Println(id, nums, err)
+
+	// Or run and decode the last statement in one call.
+	n, err := surrealdb.QueryAs[int](db, "RETURN count(SELECT * FROM person)", nil)
+	fmt.Println(n, err)
+}
