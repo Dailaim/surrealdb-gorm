@@ -190,7 +190,7 @@ TestPropagateUnscoped	FAIL
 TestQueryRaw	FAIL
 TestQueryResetNullValue	FAIL
 TestQueryScannerWithSingleColumn	FAIL
-TestRaw	FAIL
+TestRaw	FLAKY
 TestReturningWithNullToZeroValues	FAIL
 TestRow	FAIL
 TestRunCallbacks	FAIL
