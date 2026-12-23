@@ -12,17 +12,17 @@ every test that currently fails or crashes.
 
 ## Run
 
-Start a server (any SurrealDB 3.3+ / 4.x):
+Start a server (any SurrealDB 3.3+ / 4.x; CI runs `v3.3`, `v4.0`, `v4.1` and `nightly`):
 
 ```sh
-podman run -d --name sg-conf -p 8000:8000 docker.io/surrealdb/surrealdb:v4.0.2 start --user root --pass root memory
+podman run -d --name sg-conf -p 8000:8000 docker.io/surrealdb/surrealdb:v4.1 start --user root --pass root memory
 ```
 
 Then, from the repo root:
 
 ```sh
 SURREALDB_DSN="ws://localhost:8000/rpc?namespace=test&database=conf&username=root&password=root" \
-  ./conformance/run.sh v4.0.2      # or v3.3.2
+  ./conformance/run.sh v4.1      # or v3.3, v4.0, nightly
 ```
 
 `run.sh` builds the test binary, runs the whole suite with `-p 1` semantics (one
@@ -52,8 +52,9 @@ Each process start drops and re-migrates GORM's shared tables (`RunMigrations`).
 ## expected_failures.txt format
 
 One test per line: `<TestName><TAB><FAIL|CRASH|FLAKY>[<TAB><server label>]`. A
-third column restricts the line to one server (`v3.3.2` or `v4.0.2`); lines
-without it apply to both. `FLAKY` tests are allowed to pass or fail. `#` starts a
+third column restricts the line to one server label, the argument given to
+`run.sh` (CI passes the image tag: `v3.3`, `v4.0`, `v4.1`, `nightly`); lines
+without it apply to all servers. `FLAKY` tests are allowed to pass or fail. `#` starts a
 comment.
 
 ## Harness adaptations

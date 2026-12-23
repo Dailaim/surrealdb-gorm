@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sentinel errors for `errors.Is`:** `ErrUniqueViolation`, `ErrRecordExists`,
   `ErrSchemaViolation`, `ErrParse`, `ErrPermission`, `ErrTransactionConflict`.
   `*surrealdb.Error` implements `Is`, classifying the server error by its
-  structured kind or by the messages SurrealDB v3.3/v4.0 return, so callers no
+  structured kind or by the messages SurrealDB v3.3/v4.0/v4.1 return, so callers no
   longer match on message text. Not found stays `gorm.ErrRecordNotFound`.
 - `types.ResolveValuer(v)` returns a `driver.Valuer`'s value (leaving the
   driver's and the SDK's own types alone); `ToSDKValue` uses it.
@@ -95,9 +95,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `time.Duration` is still sent as int64 nanoseconds (SDK v2 would send a
   `duration`), so `int` fields created by the migrator keep working. Use
   `types.Duration` for a native `duration` field.
-- `docker-compose.yml` is pinned to `v4.0.2` (was `nightly`) and takes
-  `SURREALDB_VERSION`; CI runs against v3.3.2 and v4.0.2, with the file tests
-  enabled on 4.x.
+- `docker-compose.yml` is pinned to `v4.1.4` (was `nightly`) and takes
+  `SURREALDB_VERSION`.
+- CI is a matrix modelled on `surrealdb.go`'s: the driver suite and GORM's own
+  test suite (`conformance/run.sh`) run against SurrealDB `v3.3`, `v4.0` and
+  `v4.1` (latest patch of each; verified on 3.3.5, 4.0.2, 4.1.4) with Go 1.25.5
+  and stable, plus `nightly` as a non-blocking job; file tests are enabled on
+  4.x. A separate job runs gofmt, vet, and the unit tests with `-race`.
 - `class:MTREE` indexes now fail in `AutoMigrate` with a clear message (MTREE
   was removed in SurrealDB v3; use `class:HNSW`).
 - Docs: files are stable in SurrealDB 4 (no `--allow-experimental files`;
@@ -105,6 +109,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ORDER BY`.
 
 ### Fixed
+
+- **`ErrUniqueViolation` was reported as `ErrRecordExists` on SurrealDB 4.1.**
+  4.1 sends unique-index violations with the structured kind `AlreadyExists`
+  (4.0 and earlier sent an internal error); the message is now checked so they
+  still match `ErrUniqueViolation`.
 
 - **`AutoMigrate` stalled for 30 s per index on SurrealDB 4.0.** A blocking
   `DEFINE INDEX` on 4.0 waits for every transaction still open on the server

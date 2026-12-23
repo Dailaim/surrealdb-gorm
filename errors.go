@@ -123,7 +123,7 @@ func wrapError(op, query string, err error) error {
 // Structured kinds sent by the server (RPC-level errors decoded by the SDK as
 // *sdk.ServerError) win; statement errors inside a query response carry only a
 // message, so those are matched on the message texts returned by SurrealDB
-// v3.3 and v4.0 (identical on both):
+// v3.3, v4.0 and v4.1 (identical on all three):
 //
 //	Database index `idx` already contains 'a', with record `t:x`           → ErrUniqueViolation
 //	Database record `t:1` already exists                                     → ErrRecordExists
@@ -145,6 +145,12 @@ func classifyError(detail string, err error) error {
 			se.Kind == sdk.KindValidation && strings.HasPrefix(se.Message, "Parse error"):
 			return ErrParse
 		case se.Kind == sdk.KindAlreadyExists:
+			// SurrealDB 4.1+ also reports UNIQUE index violations with kind
+			// AlreadyExists ("Database index `x` already contains ..."); 4.0 and
+			// earlier sent them as internal errors matched by message below.
+			if classifyMessage(se.Message) == ErrUniqueViolation {
+				return ErrUniqueViolation
+			}
 			return ErrRecordExists
 		case se.Kind == sdk.KindNotAllowed:
 			return ErrPermission

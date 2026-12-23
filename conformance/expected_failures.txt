@@ -1,6 +1,7 @@
 # Tests of GORM's official suite (v1.31.2) that currently fail or crash with this driver.
 # Format: <Test><TAB><FAIL|CRASH|FLAKY>[<TAB><server>]. Regenerated from a full run on
-# SurrealDB v3.3.2 and v4.0.2 after wave 1 (139 pass on both). run.sh fails CI on any
+# SurrealDB v3.3.2 and v4.0.2 after wave 1 (139 pass on both; same set on 3.3.5, 4.1.4 and
+# 4.2.0-nightly). run.sh fails CI on any
 # failure not listed here; remove lines as tests start passing.
 
 TestAssociationEmptyQueryClause	FAIL

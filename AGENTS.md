@@ -423,7 +423,10 @@ github.com/gofrs/uuid v4.x
 
 ## SurrealDB Version
 
-CI runs against SurrealDB v3.3.2 and v4.0.2. Notes for 4.x:
+CI (`.github/workflows/ci.yml`) runs the driver suite and the GORM conformance
+suite against the floating tags `v3.3`, `v4.0`, `v4.1` (blocking, Go 1.25.5 and
+stable) and `nightly` (non-blocking). Last verified: 3.3.5, 4.0.2, 4.1.4 and
+4.2.0-nightly. Notes for 4.x:
 
 - Datetimes must go as CBOR tag 12; tag 0 (text), 9 (UUID text) and 13
   (duration text) are refused. `ToSDKValue` is recursive so nested values in
@@ -479,7 +482,9 @@ Every query failure is a `*surrealdb.Error` (`errors.go`). `(*Error).Is`
 classifies it on demand via `classifyError`: structured SDK kinds first
 (`*sdk.ServerError` — RPC-level errors such as parse errors and commit
 conflicts), then the statement message text (statement errors carry only a
-message). The messages are identical on SurrealDB v3.3.2 and v4.0.2:
+message). The messages are identical on SurrealDB 3.3, 4.0 and 4.1 (4.1+ also
+sends unique-index violations with kind `AlreadyExists`, which is checked
+against the message so it still maps to `ErrUniqueViolation`):
 
 | Sentinel | Message / kind |
 |----------|----------------|

@@ -6,7 +6,7 @@
 
 A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapping GORM's relational model onto SurrealDB's document-graph hybrid database using native SurrealQL.
 
-> **Status**: v2.0.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK). The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
+> **Status**: v2.0.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK); CI tests the latest v3.3, v4.0 and v4.1 patch releases. The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
 
 ---
 
@@ -14,7 +14,7 @@ A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapp
 
 ```bash
 go get github.com/dailaim/surrealdb-gorm/v2@v2.0.0
-docker compose up -d   # SurrealDB v4.0.2 at ws://localhost:8000 (root/root)
+docker compose up -d   # SurrealDB v4.1.4 at ws://localhost:8000 (root/root)
 ```
 
 ```go
@@ -65,7 +65,7 @@ Everything else is regular GORM plus a few helpers (`Relate`, `Live`,
 overview and runnable examples; [`llms.txt`](./llms.txt) is a compact guide for
 AI coding assistants.
 
-**Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x, WebSocket endpoint. SDK: `surrealdb.go/v2` v2.0.1.
+**Requirements**: Go 1.25+, SurrealDB v3.3+ or v4.x (tested: 3.3, 4.0, 4.1), WebSocket endpoint (`ws://`/`wss://`; `http://` DSNs connect but have no transactions or live queries). SDK: `surrealdb.go/v2` v2.0.1.
 
 ---
 
@@ -630,7 +630,7 @@ Some integration tests are **gated** behind env vars because they need special s
 
 ```bash
 # Example: file tests (files are stable in 4.x; on 3.x add --allow-experimental files)
-podman run -d -p 8001:8000 surrealdb/surrealdb:v4.0.2 start --user root --pass root
+podman run -d -p 8001:8000 surrealdb/surrealdb:v4.1.4 start --user root --pass root
 SURREALDB_FILES_TEST=1 SURREALDB_DSN="ws://localhost:8001/rpc?namespace=test&database=test&username=root&password=root" \
   go test ./test/ -run TestFileType
 ```
