@@ -498,6 +498,7 @@ m.SetTableSchemaFull("users")
 | `join_emulate.go` / `join_decode.go` | `Joins()` / `InnerJoins()` emulation (association subqueries, raw `JOIN … ON` folding) and decoding of the joined rows |
 | `record_key.go` | Primary key → record id mapping (`table:key`) |
 | `exists_rewrite.go` / `assoc_rewrite.go` | `EXISTS` → `IN (SELECT VALUE …)` / `$parent`; composite-key and multi-link join rewrites, string-key subqueries, `SELECT *` reload / empty-result resets |
+| `subquery_rewrite.go` | Scalar subqueries in value position (`x > (SELECT AVG(a) …)`, `SET c = (SELECT …)`) → `(SELECT expr AS __scalar … GROUP ALL \| LIMIT 1)[0].__scalar`, correlated refs → `$parent` |
 | `tx_retry.go` | Retry of retryable write conflicts (default transaction, single statements) |
 | `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (CONCURRENTLY; HNSW vector; MTREE returns an error), GORM Migrator methods (`DropTable`, `GetTables`, `ColumnTypes`, columns, indexes) |
 | `migrator_info.go` / `datatype.go` | DEFAULT tag → SurrealQL, parsing `INFO FOR TABLE` definitions; SQL type names → SurrealDB types |

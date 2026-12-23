@@ -274,6 +274,7 @@ func executeSQL(db *gorm.DB) {
 	sql = stringifySubqueryKeys(sql, db.Statement)
 	// `id` of a composite-key table is one part of its array record id.
 	sql = compositeIDRefs(sql, dialector, actualTable)
+	sql = rewriteScalarSubqueries(sql, dialector) // x > (SELECT AVG(a) …): subquery_rewrite.go
 
 	// SQL aggregates → SurrealQL (count(*) → count(), sum → math::sum, …).
 	isCount := isAggregateSelect(sql)

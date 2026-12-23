@@ -19,6 +19,7 @@ import (
 func rewriteSQLText(sql string, params map[string]interface{}) string {
 	sql = rewriteExists(sql)
 	sql = rewriteInLists(sql)
+	sql = rewriteScalarSubqueries(sql, nil)
 	isCount := isAggregateSelect(sql)
 	sql = rewriteAggregates(sql)
 	if isCount && !hasTopLevelGroup(sql) {
