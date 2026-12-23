@@ -5,57 +5,99 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Weekly, to catch new SurrealDB patch releases (floating minor tags) and
+    # nightly regressions without waiting for a push.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            go.sum
+            conformance/gorm/go.sum
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Vet conformance module
+        working-directory: conformance/gorm
+        run: go vet ./...
+      - name: Unit tests (no database)
+        run: go test -count=1 -race . ./types/ ./models/ ./clauses/
+
+  # Integration: the driver suite (./test) and GORM's own suite (conformance/)
+  # against each supported SurrealDB minor, modelled on surrealdb.go's
+  # .github/workflows/test.yml. Images use the floating minor tags (v3.3, v4.0,
+  # v4.1 = latest patch of each line); `nightly` is non-blocking.
+  integration:
+    name: surrealdb ${{ matrix.surrealdb }} / go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        surrealdb: ["v3.3.2", "v4.0.2"]
+        surrealdb: ["v3.3", "v4.0", "v4.1"]
+        # 1.25.5 is the go.mod minimum; stable is the latest release.
+        go: ["1.25.5", "stable"]
+        experimental: [false]
+        include:
+          - surrealdb: nightly
+            go: stable
+            experimental: true
+    env:
+      SURREALDB_IMAGE: surrealdb/surrealdb:${{ matrix.surrealdb }}
+      SURREALDB_DSN: ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root
+      # Files are stable (no experimental flag) from SurrealDB 4.0.
+      SURREALDB_FILES_TEST: ${{ matrix.surrealdb != 'v3.3' && '1' || '' }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: ${{ matrix.go }}
           check-latest: true
+          cache-dependency-path: |
+            go.sum
+            conformance/gorm/go.sum
 
       - name: Start SurrealDB ${{ matrix.surrealdb }}
-        env:
-          SURREALDB_VERSION: ${{ matrix.surrealdb }}
-        run: docker compose up -d
-
-      - name: Wait for SurrealDB to be ready
         run: |
+          docker run -d --name surrealdb -p 8000:8000 "$SURREALDB_IMAGE" start --user root --pass root memory
           for i in $(seq 1 30); do
             if curl -sf http://localhost:8000/health > /dev/null; then
-              echo "SurrealDB is ready"
+              echo "server: $(curl -s http://localhost:8000/version)"
               exit 0
             fi
-            echo "waiting for SurrealDB... ($i)"
             sleep 2
           done
           echo "SurrealDB did not become ready in time" >&2
-          docker compose logs surrealdb
+          docker logs surrealdb
           exit 1
 
-      - name: Build
-        run: go build ./...
+      - name: Driver suite
+        run: go test -count=1 -p 1 -v ./test/
 
-      - name: Vet
-        run: go vet ./...
+      - name: GORM conformance suite
+        # Fresh database per run; fails only on tests not listed in
+        # conformance/expected_failures.txt for this server label.
+        run: ./conformance/run.sh ${{ matrix.surrealdb }}
 
-      - name: Test
-        env:
-          SURREALDB_DSN: ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root
-          # Files are stable (no experimental flag) from SurrealDB 4.0.
-          SURREALDB_FILES_TEST: ${{ startsWith(matrix.surrealdb, 'v4') && '1' || '' }}
-        run: go test ./... -v
-
-      - name: Stop SurrealDB
-        if: always()
-        run: docker compose down
+      - name: Server logs
+        if: failure()
+        run: docker logs surrealdb 2>&1 | tail -n 200

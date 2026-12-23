@@ -1,8 +1,9 @@
 services:
   surrealdb:
-    # Supported servers: v3.3+ and v4.x (the range of surrealdb.go v2).
-    # Override with SURREALDB_VERSION=v3.3.2 docker compose up -d
-    image: surrealdb/surrealdb:${SURREALDB_VERSION:-v4.0.2}
+    # Supported servers: v3.3+ and v4.x (the range of surrealdb.go v2); CI tests
+    # the latest v3.3, v4.0 and v4.1 patches (plus nightly, non-blocking).
+    # Override with SURREALDB_VERSION=v3.3.5 docker compose up -d
+    image: surrealdb/surrealdb:${SURREALDB_VERSION:-v4.1.4}
     ports:
       - "8000:8000"
     command: start --user root --pass root

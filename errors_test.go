@@ -59,6 +59,8 @@ func TestClassifyErrorServerKinds(t *testing.T) {
 		{"parse (no details)", &sdk.ServerError{Code: -32000, Kind: sdk.KindValidation, Message: "Parse error: Unexpected token"}, ErrParse},
 		{"parse (details)", &sdk.ServerError{Kind: sdk.KindValidation, Message: "x", Details: map[string]any{"kind": "Parse"}}, ErrParse},
 		{"already exists", &sdk.ServerError{Kind: sdk.KindAlreadyExists, Message: "x"}, ErrRecordExists},
+		{"unique index (4.1+)", &sdk.ServerError{Kind: sdk.KindAlreadyExists,
+			Message: "Database index `idx_email` already contains 'a@x.io', with record `users:abc`"}, ErrUniqueViolation},
 		{"not allowed", &sdk.ServerError{Code: -32002, Kind: sdk.KindNotAllowed, Message: "There was a problem with authentication",
 			Details: map[string]any{"kind": "Auth", "details": map[string]any{"kind": "InvalidAuth"}}}, ErrPermission},
 		{"other validation", &sdk.ServerError{Kind: sdk.KindValidation, Message: "Invalid params"}, nil},
