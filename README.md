@@ -154,6 +154,7 @@ case errors.Is(err, surrealdb.ErrTransactionConflict):
 | `surrealdb.ErrParse` | invalid SurrealQL | `Parse error: ...` |
 | `surrealdb.ErrPermission` | user lacks the role for the statement | `IAM error: Not enough permissions ...` |
 | `surrealdb.ErrTransactionConflict` | concurrent transaction won; safe to retry | `Transaction conflict: ... can be retried` |
+| `surrealdb.ErrForeignKeyViolation` (also `gorm.ErrForeignKeyViolated`) | foreign key refers to a missing row, or a `RESTRICT` row is still referenced | `foreign key constraint fk_... violated: ...` |
 | `gorm.ErrRecordNotFound` | `First`/`Take`/`Last` found no row | — |
 
 Table `PERMISSIONS` clauses never raise `ErrPermission`: SurrealDB silently filters the records instead.
@@ -565,7 +566,7 @@ m := surrealdb.MigratorOf(db)
 m.DropField("users", "legacy_column")
 m.RenameField("users", "old_name", "new_name")
 m.RemoveTableIndex("users", "idx_name")
-m.RenameTableTo("old_table", "new_table")
+m.RenameTable("old_table", "new_table") // copies records, keeps ids
 m.ChangeFieldType("users", "age", "int")
 m.MakeFieldReadonly("users", "email")
 m.AddFieldAssert("users", "name", "string::len($value) > 0")

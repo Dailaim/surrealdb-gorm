@@ -2,6 +2,8 @@ package surrealdb
 
 import (
 	"database/sql"
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -322,6 +324,62 @@ type indexDef struct {
 	Rest    string // everything after the column list, e.g. "UNIQUE"
 }
 
+// Option is Rest without UNIQUE (reported by Unique) and CONCURRENTLY: the
+// index kind and parameters, e.g. "FULLTEXT ANALYZER a BM25"; "" for a plain
+// or unique index.
+func (d indexDef) Option() string {
+	var kept []string
+	for _, t := range splitTopLevel(d.Rest) {
+		if t != "UNIQUE" && t != "CONCURRENTLY" {
+			kept = append(kept, t)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+// varcharTypes are the `type:` tag names whose (n) is a maximum length.
+var varcharTypes = map[string]bool{
+	"varchar": true, "nvarchar": true, "varchar2": true, "nvarchar2": true, "character varying": true,
+}
+
+// stringSizeLimit returns the maximum length of a string field: its `size:`
+// tag, or n of a `type:varchar(n)` tag; 0 when unlimited or not a string.
+func stringSizeLimit(field *schema.Field, dataType string) int {
+	if baseType(dataType) != "string" {
+		return 0
+	}
+	if field.Size > 0 && field.DataType == schema.String {
+		return field.Size
+	}
+	t := strings.ToLower(strings.TrimSpace(field.TagSettings["TYPE"]))
+	open, end := strings.IndexByte(t, '('), strings.IndexByte(t, ')')
+	if open > 0 && end > open && varcharTypes[sqlTypeBase(t)] {
+		if n, err := strconv.Atoi(strings.TrimSpace(t[open+1 : end])); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// lengthAssert is the ASSERT expression that limits a string field to n
+// characters (NONE passes; NOT NULL is asserted separately).
+func lengthAssert(n int) string {
+	return fmt.Sprintf("string::len($value ?? '') <= %d", n)
+}
+
+// lengthAssertRe finds lengthAssert's limit in a DEFINE FIELD statement.
+var lengthAssertRe = regexp.MustCompile(`string::len\(\$value \?\? ''\) <= (\d+)`)
+
+// parseLengthAssert returns the limit lengthAssert put in def, if any.
+func parseLengthAssert(def string) (int64, bool) {
+	m := lengthAssertRe.FindStringSubmatch(def)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	return n, err == nil
+}
+
 // parseIndexDefinition parses a DEFINE INDEX statement.
 func parseIndexDefinition(def string) indexDef {
 	tokens := splitTopLevel(def)
@@ -381,6 +439,9 @@ func fieldColumnType(name, def string, unique bool) migrator.ColumnType {
 	}
 	if f.HasComment {
 		ct.CommentValue = sql.NullString{String: f.Comment, Valid: true}
+	}
+	if n, ok := parseLengthAssert(def); ok {
+		ct.LengthValue = sql.NullInt64{Int64: n, Valid: true}
 	}
 	return ct
 }

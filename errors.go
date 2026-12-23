@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	sdk "github.com/surrealdb/surrealdb.go/v2"
+	"gorm.io/gorm"
 )
 
 // Sentinel errors for the SurrealDB failures callers most often need to react
@@ -45,6 +46,12 @@ var (
 	// ErrTransactionConflict: the transaction conflicted with a concurrent one
 	// and was not committed. It is safe to retry.
 	ErrTransactionConflict = errors.New("surrealdb: transaction conflict")
+
+	// ErrForeignKeyViolation: a write broke a foreign key constraint emulated
+	// by the migrator (see Migrator.CreateConstraint): the referenced row is
+	// missing, or a RESTRICT row is still referenced. The error also matches
+	// gorm.ErrForeignKeyViolated.
+	ErrForeignKeyViolation = errors.New("surrealdb: foreign key violation")
 )
 
 // Error is a structured error returned by the SurrealDB driver. It preserves the
@@ -90,6 +97,9 @@ func (e *Error) Is(target error) bool {
 		return false
 	}
 	kind := classifyError(e.Detail, e.Err)
+	if kind == ErrForeignKeyViolation && target == gorm.ErrForeignKeyViolated {
+		return true
+	}
 	return kind != nil && kind == target
 }
 
@@ -173,6 +183,8 @@ func classifyMessage(msg string) error {
 	case strings.Contains(msg, "Transaction conflict"),
 		strings.Contains(msg, "This transaction can be retried"):
 		return ErrTransactionConflict
+	case strings.Contains(msg, "foreign key constraint ") && strings.Contains(msg, " violated: "):
+		return ErrForeignKeyViolation
 	case strings.Contains(msg, "Database index `") && strings.Contains(msg, "already contains"):
 		return ErrUniqueViolation
 	case strings.Contains(msg, "Database record `") && strings.Contains(msg, "already exists"):

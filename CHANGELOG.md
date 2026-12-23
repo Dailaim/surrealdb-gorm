@@ -76,8 +76,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nanosecond precision (`2024-02-29T12:34:56.123456789Z`; whole milliseconds
   still print as `.000Z`). It was cut to milliseconds and printed a non-UTC
   time's wall clock with a `Z`.
+- **`Migrator.RenameTableTo(old, new string)` removed:** use GORM's
+  `Migrator.RenameTable(old, new)` (table names or models). The old method
+  sent `ALTER TABLE ... RENAME TO`, which SurrealDB rejects.
+- **`Migrator.GetIndexes` returns `*migrator.Index`** (like GORM's SQL
+  dialects) and `Option()` no longer repeats `UNIQUE` (use `Unique()`).
+- **`ColumnTypes` `Unique()` means a unique constraint** (the
+  `uni_<table>_<column>` index of a `unique` tag), not any single-column
+  unique index, as in GORM's SQL dialects. A field tagged both `unique` and
+  `uniqueIndex` now gets both indexes, and AutoMigrate drops the
+  `uni_` index of a field that is no longer `unique`.
+- **String `size:` / `type:varchar(n)` limits are enforced:** the field gets
+  `ASSERT string::len($value ?? '') <= n`, so a longer string fails with
+  `ErrSchemaViolation` (like `VARCHAR(n)`), and `ColumnTypes` reports `n` as
+  the `Length()`. Existing records are not re-checked.
 
 ### Added
+
+- **Foreign key constraints:** AutoMigrate (unless
+  `DisableForeignKeyConstraintWhenMigrating` / `IgnoreRelationshipsWhenMigrating`)
+  and `Create/Drop/HasConstraint` emulate GORM's relationship constraints with
+  events named like GORM's (`fk_<table>_<relation>`): a row whose foreign key
+  refers to a missing row is refused with the new `ErrForeignKeyViolation`
+  (also matches `gorm.ErrForeignKeyViolated`), and `constraint:OnDelete:` /
+  `OnUpdate:` `CASCADE`, `SET NULL`, `SET DEFAULT`, `RESTRICT`, `NO ACTION`
+  run on the referenced table. Without an action tag, deleting a referenced
+  row is allowed. Record-link keys use `REFERENCE ON DELETE` for the action.
+  `DropTable` also removes the constraints that refer to the dropped table
+  (like `DROP TABLE ... CASCADE`). GORM `check:` constraints are not supported.
+- **`Migrator.RenameTable`:** redefines the table, its fields, indexes and
+  events under the new name, copies the records keeping their ids and removes
+  the old table, in one transaction; the id sequence and foreign keys follow.
+- **`Migrator.CreateView` / `DropView`:** `DEFINE TABLE name AS SELECT ...`
+  table views over one table (filled from existing records and kept up to
+  date; `Replace` overwrites). JOIN queries and `CheckOption` are refused.
 
 - **CBOR conformance vectors:** the `types` package is checked against
   SurrealDB's cross-SDK vectors (surrealdb-protocol v0.15.0, the release the
