@@ -132,6 +132,7 @@ func buildQuerySQL(db *gorm.DB) {
 		stmt.BuildClauses = queryBuildClauses
 	}
 	stmt.Settings.Delete(joinPlanKey)
+	rewritePreloadLimitPerRecord(db) // ROW_NUMBER() of LimitPerRecord (preload_limit.go)
 	if len(stmt.Joins) > 0 && db.DryRun {
 		// ToSQL / DryRun: the SQL GORM itself would send (the JOIN emulation
 		// is built at execution).
