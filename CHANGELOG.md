@@ -132,6 +132,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Migrator.CreateView` / `DropView`:** `DEFINE TABLE name AS SELECT ...`
   table views over one table (filled from existing records and kept up to
   date; `Replace` overwrites). JOIN queries and `CheckOption` are refused.
+- **JOIN emulation:** `Joins("Company")`, `InnerJoins(...)`, nested
+  `Joins("Manager.Company")`, `Joins("Pet", db.Where(...).Select(...))` and the
+  generics `Joins(clause.LeftJoin.Association(...))` load belongs-to / has-one
+  rows in the same query (a correlated subquery per association, soft deletes
+  honoured); raw `[LEFT|INNER] JOIN t [AS a] ON ...` strings (with `?` / `@name`
+  args, several per call) combine rows as SQL does, so WHERE / Select / Order /
+  Count / Scan / Rows over joined columns work, including `t1.*, t2.*` with
+  repeated column names. RIGHT/FULL/CROSS joins, `USING` and unknown tables in
+  `ON` return an error instead of different rows. `ToSQL`/DryRun show GORM's
+  JOIN SQL. Previously joins were silently dropped.
 
 - **CBOR conformance vectors:** the `types` package is checked against
   SurrealDB's cross-SDK vectors (surrealdb-protocol v0.15.0, the release the

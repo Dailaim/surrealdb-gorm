@@ -140,6 +140,17 @@ Two kinds of models coexist (`autoincrement.go`):
     transaction (`commitOrRetry` re-runs the processor from the snapshot taken
     in `beginAssociationTx`) and single non-tx statements (`queryRetrying`),
     never inside user transactions (`tx_retry.go`).
+  - **Joins()** (`join_emulate.go`, `join_decode.go`): `buildQuerySQL` hands a
+    statement with `Statement.Joins` to `buildJoinQuerySQL`. Association joins
+    are correlated projections `(SELECT … FROM t WHERE … $parent.fk … LIMIT
+    1)[0] AS Rel` (nested for `A.B`; belongs-to on a plain key is
+    `type::record('t', $parent.fk)`), raw SQL joins fold over the rows with
+    `array::flatten(rows.map(|$sg_r| (SELECT … WHERE <ON>).map(… object::extend
+    …) [|| [$sg_r]]))`; base-only WHERE conjuncts run inside, the rest outside.
+    A `joinPlan` in `Statement.Settings` makes `executeSQL` call `joinDecode`
+    (columns by position for repeated names, association fields by schema).
+    DryRun keeps GORM's JOIN SQL. On 3.3 a *function* FROM source loses
+    ORDER BY + LIMIT, so the joined rows are wrapped in `(SELECT * FROM …)`.
 - A Go `string` field that GORM types as int (a FK following an integer PK)
   is defined as `string` by `DataTypeOf`.
 
@@ -483,6 +494,7 @@ m.SetTableSchemaFull("users")
 | `callback_preload.go` / `callback_edge.go` | Preload split (GORM FK preloader / FETCH / edge traversal), edge association callbacks |
 | `autoincrement.go` | Integer auto-increment keys (gorm.Model): sequence allocation (`insertWithSequence`), key-table registry, `id` condition mapping, record id → key on reads, condition coercion |
 | `join_rewrite.go` | many2many join-table `JOIN` → `IN (subquery)`, key unwrapping in `IN (SELECT ...)` subqueries |
+| `join_emulate.go` / `join_decode.go` | `Joins()` / `InnerJoins()` emulation (association subqueries, raw `JOIN … ON` folding) and decoding of the joined rows |
 | `record_key.go` | Primary key → record id mapping (`table:key`) |
 | `exists_rewrite.go` / `assoc_rewrite.go` | `EXISTS` → `IN (SELECT VALUE …)` / `$parent`; composite-key and multi-link join rewrites, string-key subqueries, `SELECT *` reload / empty-result resets |
 | `tx_retry.go` | Retry of retryable write conflicts (default transaction, single statements) |
