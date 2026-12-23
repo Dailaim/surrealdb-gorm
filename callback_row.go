@@ -1,9 +1,12 @@
 package surrealdb
 
 import (
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
+
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // rowCallback backs db.Row() and db.Rows(). Now that QueryContext/QueryRowContext
@@ -32,6 +35,9 @@ func rowCallback(db *gorm.DB) {
 		// Same SELECT as a query (soft delete, Select/Omit, GROUP BY/HAVING);
 		// the database/sql bridge applies the SurrealQL text rewrites.
 		buildRowQuerySQL(db)
+		if !db.DryRun {
+			foldColumnCase(db) // Where("Code = ?") on column `code` (column_case.go)
+		}
 		// SurrealQL has no `<>` (GORM's Not/Neq); values are bound, so the
 		// operator is the only place it can appear.
 		if built := db.Statement.SQL.String(); strings.Contains(built, "<>") {
@@ -62,4 +68,11 @@ func rowCallback(db *gorm.DB) {
 		db.Statement.Dest = db.Statement.ConnPool.QueryRowContext(
 			db.Statement.Context, sql, db.Statement.Vars...)
 	}
+	// GORM logs Statement.SQL once the processor is done: make it the text
+	// the database/sql bridge sends (sdConn applies the same rewrites).
+	params := make(map[string]interface{}, len(db.Statement.Vars))
+	for i, v := range db.Statement.Vars {
+		params[fmt.Sprintf("p%d", i+1)] = TypesM.ToSDKValue(v)
+	}
+	setLoggedSQL(db.Statement, rewriteSQLText(sql, params), params)
 }

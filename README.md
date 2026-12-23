@@ -172,7 +172,10 @@ if errors.As(db.Error, &serr) {
 }
 ```
 
-`db.Debug()` prints the generated SurrealQL through GORM's logger.
+`db.Debug()` prints the SurrealQL the driver sends through GORM's logger, one
+line per statement with the values inlined. Unquoted column names in
+conditions match case-insensitively, as in SQL (`Where("Code = ?")` finds
+the `code` field).
 
 ---
 

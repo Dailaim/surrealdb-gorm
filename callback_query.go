@@ -81,6 +81,9 @@ func queryCallback(db *gorm.DB) {
 		if db.Error != nil {
 			return
 		}
+		if !db.DryRun {
+			foldColumnCase(db) // Where("Code = ?") on column `code` (column_case.go)
+		}
 	} else {
 		db.Statement.Settings.Delete(joinPlanKey) // raw SQL: not a built join
 	}

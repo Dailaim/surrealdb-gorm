@@ -488,7 +488,8 @@ m.SetTableSchemaFull("users")
 | `dialector.go` | `Dialector` struct, `Initialize` (v3 ns/db create), `DataTypeOf`, `ExplainQuery`, `Migrator()` |
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |
 | `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
-| `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
+| `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), final SurrealQL left in `Statement.SQL` for GORM's logger (`setLoggedSQL`, explain.go), `ToSDKValue` |
+| `column_case.go` | Unquoted identifiers in built SQL folded onto the model's column names (`Where("Code = ?")` → `code`), as SQL treats them case-insensitively |
 | `result_scan.go` | Result decoding: a `gorm.Rows` over the SDK values fed to `gorm.Scan` (as for SQL rows); `assignResult` is the one value → destination conversion (Scanner, serializer, map, NULL/NONE reset) |
 | `query.go` | `Query` / `QueryAs` / `ResultAs`: raw SurrealQL, one typed `StatementResult` per statement (NONE kept, ints int64), tx routing incl. PrepareStmt |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()`; the `*sql.DB` of `db.DB()` (`Close` closes the connection) |

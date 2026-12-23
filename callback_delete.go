@@ -188,6 +188,9 @@ func deleteCallback(db *gorm.DB) {
 			db.Statement.BuildClauses = append(db.Statement.BuildClauses, "RETURN")
 		}
 		db.Statement.Build(db.Statement.BuildClauses...)
+		if !db.DryRun {
+			foldColumnCase(db) // Where("Code = ?") on column `code` (column_case.go)
+		}
 	} else if strings.HasPrefix(db.Statement.SQL.String(), "-- edge assoc") {
 		return // handled by edgeAssocDeleteCallback / edgeAssocReplaceCallback
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
@@ -34,15 +33,18 @@ func createCallback(db *gorm.DB) {
 		return
 	}
 
-	// Trace the create to GORM's logger so it shows under db.Debug() like the
-	// query/update/delete paths. Creates go through the SDK, not executeSQL, so
-	// we synthesize a descriptive statement.
+	// GORM's processor logs Statement.SQL once the create callbacks are done
+	// (db.Debug(), slow-query and error logging), as for every statement.
+	// Creates mostly go through SDK calls (create/insert/relate RPCs), so leave
+	// the equivalent SurrealQL there, with its values inlined (createLog).
 	defer reportResult(db)
-	begin := time.Now()
+	db.Statement.Settings.Delete(createLogKey)
 	defer func() {
-		db.Logger.Trace(db.Statement.Context, begin, func() (string, int64) {
-			return fmt.Sprintf("CREATE `%s`", db.Statement.Table), db.RowsAffected
-		}, db.Error)
+		text := fmt.Sprintf("CREATE %s", quoteIdent(db.Statement.Table))
+		if v, ok := db.Statement.Settings.LoadAndDelete(createLogKey); ok {
+			text = v.(string)
+		}
+		setLoggedSQL(db.Statement, text, nil)
 	}()
 
 	if db.Statement.Schema != nil {
@@ -106,6 +108,7 @@ func createCallback(db *gorm.DB) {
 				sql := fmt.Sprintf("RELATE %s -> %s -> %s SET %s",
 					inID.String(), db.Statement.Table, outID.String(),
 					strings.Join(setParts, ", "))
+				setCreateLog(db.Statement, inlineParams(sql, params, false))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
 				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
@@ -155,6 +158,7 @@ func createCallback(db *gorm.DB) {
 				Relation: sdkModels.Table(db.Statement.Table),
 				Data:     extraData,
 			}
+			setCreateLog(db.Statement, relationLog(rel))
 			var result *interface{}
 			var err error
 			if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
@@ -249,6 +253,7 @@ func createCallback(db *gorm.DB) {
 				sql := fmt.Sprintf("RELATE %s -> %s -> %s SET %s",
 					fkVals[0].String(), registeredName, fkVals[1].String(),
 					strings.Join(setParts, ", "))
+				setCreateLog(db.Statement, inlineParams(sql, params, false))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
 				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
@@ -270,6 +275,7 @@ func createCallback(db *gorm.DB) {
 					Out:      *fkVals[1],
 					Relation: sdkModels.Table(registeredName),
 				}
+				setCreateLog(db.Statement, relationLog(rel))
 				var err error
 				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					_, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel)
@@ -509,6 +515,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 			db.AddError(err)
 			return
 		}
+		setCreateLog(stmt, inlineParams(query, params, false))
 		res, err := execTxQuery(db, d, query, params)
 		if err != nil {
 			db.AddError(err)
@@ -527,6 +534,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		var created *[]interface{}
 		var err error
 		table := sdkModels.Table(stmt.Table)
+		setCreateLog(stmt, "INSERT INTO "+quoteIdent(stmt.Table)+" "+surrealLiteral(rows))
 		if txConn, ok := txFromStatement(db); ok {
 			created, err = surrealdb.Insert[interface{}](stmt.Context, txConn.SDKTx(), table, rows)
 		} else {
@@ -544,6 +552,11 @@ func createRecords(db *gorm.DB, d *Dialector) {
 		row := rows[0]
 		var created *interface{}
 		var err error
+		target := quoteIdent(stmt.Table)
+		if rid := ids[0]; rid != nil {
+			target = surrealLiteral(rid)
+		}
+		setCreateLog(stmt, "CREATE "+target+" CONTENT "+surrealLiteral(row))
 		if rid := ids[0]; rid != nil {
 			// A known record id: CREATE that exact record (fails if it exists,
 			// like an INSERT with a duplicate primary key).

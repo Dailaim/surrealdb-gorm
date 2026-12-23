@@ -86,9 +86,11 @@ func registerCallbacks(db *gorm.DB) {
 }
 
 // beginAssociationTx is GORM's default transaction (gorm:begin_transaction),
-// limited to statements that may also write associations: a create, update or
-// delete of a model with relationships. Other statements are one SurrealQL
-// statement, atomic on its own, and skip the BEGIN/COMMIT round trips.
+// limited to statements that may also write associations or run hooks: a
+// create, update or delete of a model with relationships or with lifecycle
+// hooks (a hook's error, e.g. from AfterSave, rolls the write back, and the
+// hook's own writes go with it). Other statements are one SurrealQL statement,
+// atomic on its own, and skip the BEGIN/COMMIT round trips.
 // SkipDefaultTransaction turns it off, as in GORM; inside db.Transaction it is
 // a no-op.
 func beginAssociationTx(db *gorm.DB) {
@@ -98,8 +100,11 @@ func beginAssociationTx(db *gorm.DB) {
 	if _, inTx := txFromStatement(db); inTx {
 		return
 	}
-	rels := &db.Statement.Schema.Relationships
-	if len(rels.BelongsTo)+len(rels.HasOne)+len(rels.HasMany)+len(rels.Many2Many) == 0 && len(rels.EmbeddedRelations) == 0 {
+	sch := db.Statement.Schema
+	rels := &sch.Relationships
+	hooks := !db.Statement.SkipHooks && (sch.BeforeCreate || sch.AfterCreate || sch.BeforeUpdate || sch.AfterUpdate ||
+		sch.BeforeSave || sch.AfterSave || sch.BeforeDelete || sch.AfterDelete)
+	if !hooks && len(rels.BelongsTo)+len(rels.HasOne)+len(rels.HasMany)+len(rels.Many2Many) == 0 && len(rels.EmbeddedRelations) == 0 {
 		return
 	}
 	if db.Statement.ReflectValue.IsValid() && db.Statement.ReflectValue.Kind() == reflect.Map {

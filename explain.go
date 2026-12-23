@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/surrealdb/surrealdb.go/v2"
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/callbacks"
@@ -58,6 +59,66 @@ func explainSQL(sql string, vars ...interface{}) string {
 		}
 		return rendered[n-1]
 	})
+}
+
+// namedParamRe matches a $name parameter reference.
+var namedParamRe = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// inlineParams replaces each $name in sql that names an entry of params with
+// that value as a SurrealQL literal, outside string literals. With
+// keepPositional, the $pN bind variables are left for explainSQL (they render
+// from Statement.Vars, which hold the caller's values rather than SDK ones).
+func inlineParams(sql string, params map[string]interface{}, keepPositional bool) string {
+	if len(params) == 0 || !strings.Contains(sql, "$") {
+		return sql
+	}
+	return mapOutsideQuotes(sql, func(part string) string {
+		return namedParamRe.ReplaceAllStringFunc(part, func(m string) string {
+			name := m[1:]
+			if keepPositional && explainPlaceholderRe.FindString(m) == m {
+				return m
+			}
+			v, ok := params[name]
+			if !ok {
+				return m
+			}
+			return surrealLiteral(v)
+		})
+	})
+}
+
+// setLoggedSQL leaves the SurrealQL a driver callback sent in Statement.SQL,
+// for GORM's processor to log — once per statement, after every callback,
+// through Dialector.Explain(SQL, Vars). The $pN bind variables stay (Vars
+// still holds their values); other named parameters the driver added (LIKE
+// patterns) are inlined. GORM resets SQL and Vars after logging.
+func setLoggedSQL(stmt *gorm.Statement, sql string, params map[string]interface{}) {
+	if stmt == nil || sql == "" {
+		return
+	}
+	sql = inlineParams(sql, params, true)
+	stmt.SQL.Reset()
+	stmt.SQL.WriteString(sql)
+}
+
+// createLogKey is the Statement setting under which the create paths record
+// the SurrealQL equivalent of what they sent; createCallback logs it.
+const createLogKey = "surrealdb:create_log"
+
+// setCreateLog records text as the statement a create sent.
+func setCreateLog(stmt *gorm.Statement, text string) {
+	stmt.Settings.Store(createLogKey, text)
+}
+
+// relationLog renders an SDK insert-relation call as its SurrealQL equivalent.
+func relationLog(rel *surrealdb.Relationship) string {
+	data := make(map[string]interface{}, len(rel.Data)+2)
+	for k, v := range rel.Data {
+		data[k] = v
+	}
+	data["in"] = rel.In
+	data["out"] = rel.Out
+	return "INSERT RELATION INTO " + quoteIdent(string(rel.Relation)) + " " + surrealLiteral(data)
 }
 
 // surrealLiteral renders v as a SurrealQL literal.
