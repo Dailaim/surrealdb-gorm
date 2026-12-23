@@ -508,6 +508,8 @@ stable) and `nightly` (non-blocking). Last verified: 3.3.5, 4.0.2, 4.1.4 and
   maps/slices are converted too.
 - `time.Duration` is sent as int64 nanoseconds (the migrator types it `int`);
   use `types.Duration` for a native `duration` field.
+- A zero `types.Duration` / `types.Decimal` is written as `0s` / `0dec` like a
+  zero int (`skipZeroCreateValue`); nil pointers and `default:` fields stay unset.
 - Without `ORDER BY`, rows come back in no particular order: `Find`/`Take`
   with `Limit` return an arbitrary subset. `First`/`Last` add `ORDER BY id`.
   Tests that index into a result slice must use `Order(...)`.

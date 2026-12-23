@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nanosecond precision (`2024-02-29T12:34:56.123456789Z`; whole milliseconds
   still print as `.000Z`). It was cut to milliseconds and printed a non-UTC
   time's wall clock with a `Z`.
+- A zero `types.Duration` / `types.Decimal` field is now stored as `0s` /
+  `0dec` on every create, batch (`CreateMany`), upsert and `Save` path, like a
+  zero int (it was left unset, NONE). A nil `*types.Duration` / `*types.Decimal`
+  still stays unset, a non-nil pointer to zero stores zero, and a field with a
+  `default:` tag still gets its default. Queries that found such rows with
+  `IS NONE` no longer match newly written zero values; use `= 0s` / `= 0dec`.
+  Old NONE rows still read back as zero.
 
 ### Added
 

@@ -591,9 +591,11 @@ func createRecords(db *gorm.DB, d *Dialector) {
 
 // skipZeroCreateValue reports whether a field value is left out of a create.
 // GORM writes zero values, and so does the driver for scalar fields (0, "",
-// false). A zero primary key and zero values of non-scalar fields (structs such
-// as time.Time or types.RecordID, nil pointers, slices and maps) are left unset
-// (NONE) instead, so `option<...>` and record fields stay valid.
+// false, and the zero types.Duration and types.Decimal, stored as 0s and 0dec).
+// A zero primary key and zero values of non-scalar fields (structs such as
+// time.Time or types.RecordID, nil pointers, slices and maps) are left unset
+// (NONE) instead, so `option<...>` and record fields stay valid. A zero value
+// of a field with a `default:` tag is left out too, so the default applies.
 func skipZeroCreateValue(field *schema.Field, isPK bool, v interface{}) bool {
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
@@ -605,6 +607,9 @@ func skipZeroCreateValue(field *schema.Field, isPK bool, v interface{}) bool {
 	if isPK || field.FieldType.Kind() == reflect.Pointer {
 		return true
 	}
+	if isScalarStructType(field.FieldType) {
+		return field.HasDefaultValue
+	}
 	switch field.FieldType.Kind() {
 	case reflect.Bool, reflect.String,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -613,6 +618,18 @@ func skipZeroCreateValue(field *schema.Field, isPK bool, v interface{}) bool {
 		return false
 	}
 	return true
+}
+
+var (
+	durationType = reflect.TypeOf(TypesM.Duration{})
+	decimalType  = reflect.TypeOf(TypesM.Decimal{})
+)
+
+// isScalarStructType reports whether t is a driver type that is a struct in Go
+// but a scalar in SurrealDB, whose zero value is a real value (0s, 0dec)
+// rather than "unset".
+func isScalarStructType(t reflect.Type) bool {
+	return t == durationType || t == decimalType
 }
 
 // createValue converts one value for the SDK. ok is false when the value must

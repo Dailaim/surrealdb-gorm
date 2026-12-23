@@ -98,7 +98,6 @@ var liveVectorGaps = map[string]string{
 	"date-infinity-widens-to-datetime":      "encoding/json cannot write years past 9999 for the executor's JSON round trip",
 	"timestamp-infinity-widens-to-datetime": "encoding/json cannot write years past 9999 for the executor's JSON round trip",
 	"record-id-uuid-key":                    "the executor's JSON round trip cannot tell a uuid key from a string key",
-	"duration-zero":                         "Create leaves zero-valued struct fields unset (skipZeroCreateValue), so types.Duration{} is stored as NONE, not 0s",
 }
 
 // TestProtocolVectorsLive writes every canonical CBOR conformance vector
