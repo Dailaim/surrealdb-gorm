@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
 )
 
@@ -88,4 +88,25 @@ func (d *DeletedAt) UnmarshalCBOR(data []byte) error {
 	d.Valid = true
 
 	return nil
+}
+
+// Scan implements sql.Scanner. Besides what gorm.DeletedAt scans (time.Time,
+// nil), it takes the SDK's datetime and NONE values as a query decodes them.
+func (d *DeletedAt) Scan(value interface{}) error {
+	switch v := value.(type) {
+	case models.CustomDateTime:
+		d.Time, d.Valid = v.Time, true
+		return nil
+	case *models.CustomDateTime:
+		if v == nil {
+			d.Time, d.Valid = time.Time{}, false
+			return nil
+		}
+		d.Time, d.Valid = v.Time, true
+		return nil
+	case models.CustomNil, *models.CustomNil:
+		d.Time, d.Valid = time.Time{}, false
+		return nil
+	}
+	return d.DeletedAt.Scan(value)
 }

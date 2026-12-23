@@ -4,8 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/surrealdb/surrealdb.go"
+	driver "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/surrealdb/surrealdb.go/v2"
 )
 
 type OffsetModel struct {
@@ -17,7 +18,7 @@ type OffsetModel struct {
 func TestOffset(t *testing.T) {
 	db := setupDB(t)
 	db.AutoMigrate(&OffsetModel{})
-	surrealdb.Query[interface{}](context.Background(), getDialector(db).Conn, "DELETE offset_models", nil)
+	surrealdb.Query[interface{}](context.Background(), driver.DialectorOf(db).Conn, "DELETE offset_models", nil)
 	for i := 0; i < 5; i++ {
 		db.Create(&OffsetModel{Name: "Test", Index: i})
 	}

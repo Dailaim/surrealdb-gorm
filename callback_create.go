@@ -6,21 +6,24 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
-	"github.com/surrealdb/surrealdb.go"
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/callbacks"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 
-	localModels "github.com/dailaim/surrealdb-gorm/models"
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	localModels "github.com/dailaim/surrealdb-gorm/v2/models"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
-func CreateCallback(db *gorm.DB) {
+func createCallback(db *gorm.DB) {
 	if db.Error != nil {
 		return
 	}
 	if db.DryRun {
+		buildDryRunCreate(db)
 		return
 	}
 
@@ -30,14 +33,18 @@ func CreateCallback(db *gorm.DB) {
 		return
 	}
 
-	// Trace the create to GORM's logger so it shows under db.Debug() like the
-	// query/update/delete paths. Creates go through the SDK, not executeSQL, so
-	// we synthesize a descriptive statement.
-	begin := time.Now()
+	// GORM's processor logs Statement.SQL once the create callbacks are done
+	// (db.Debug(), slow-query and error logging), as for every statement.
+	// Creates mostly go through SDK calls (create/insert/relate RPCs), so leave
+	// the equivalent SurrealQL there, with its values inlined (createLog).
+	defer reportResult(db)
+	db.Statement.Settings.Delete(createLogKey)
 	defer func() {
-		db.Logger.Trace(db.Statement.Context, begin, func() (string, int64) {
-			return fmt.Sprintf("CREATE `%s`", db.Statement.Table), db.RowsAffected
-		}, db.Error)
+		text := fmt.Sprintf("CREATE %s", quoteIdent(db.Statement.Table))
+		if v, ok := db.Statement.Settings.LoadAndDelete(createLogKey); ok {
+			text = v.(string)
+		}
+		setLoggedSQL(db.Statement, text, nil)
 	}()
 
 	if db.Statement.Schema != nil {
@@ -57,7 +64,7 @@ func CreateCallback(db *gorm.DB) {
 	}
 
 	// Path A: struct explicitly implements EdgeRelation (e.g. manual db.Create(&Wishlist{...}))
-	if destVal.IsValid() && destVal.CanAddr() {
+	if destVal.IsValid() && destVal.Kind() == reflect.Struct && destVal.CanAddr() {
 		if edge, ok := destVal.Addr().Interface().(localModels.EdgeRelation); ok {
 			inID := edge.EdgeIn()
 			outID := edge.EdgeOut()
@@ -101,9 +108,10 @@ func CreateCallback(db *gorm.DB) {
 				sql := fmt.Sprintf("RELATE %s -> %s -> %s SET %s",
 					inID.String(), db.Statement.Table, outID.String(),
 					strings.Join(setParts, ", "))
+				setCreateLog(db.Statement, inlineParams(sql, params, false))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 				} else {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
@@ -150,9 +158,10 @@ func CreateCallback(db *gorm.DB) {
 				Relation: sdkModels.Table(db.Statement.Table),
 				Data:     extraData,
 			}
+			setCreateLog(db.Statement, relationLog(rel))
 			var result *interface{}
 			var err error
-			if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+			if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 				result, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel)
 			} else {
 				result, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, dialector.Conn, rel)
@@ -187,7 +196,7 @@ func CreateCallback(db *gorm.DB) {
 	}
 
 	// Path B: GORM auto-generated join table struct (Association.Append for many2many edges).
-	if registeredName, isEdge := dialector.FindEdgeTable(db.Statement.Table); isEdge && db.Statement.Schema != nil {
+	if registeredName, isEdge := dialector.FindEdgeTable(db.Statement.Table); isEdge && db.Statement.Schema != nil && destVal.Kind() == reflect.Struct {
 		var fkVals []*sdkModels.RecordID
 		for _, field := range db.Statement.Schema.Fields {
 			if field.DBName == "" || field.DBName == "id" {
@@ -244,9 +253,10 @@ func CreateCallback(db *gorm.DB) {
 				sql := fmt.Sprintf("RELATE %s -> %s -> %s SET %s",
 					fkVals[0].String(), registeredName, fkVals[1].String(),
 					strings.Join(setParts, ", "))
+				setCreateLog(db.Statement, inlineParams(sql, params, false))
 				var results *[]surrealdb.QueryResult[interface{}]
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
 				} else {
 					results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
@@ -265,8 +275,9 @@ func CreateCallback(db *gorm.DB) {
 					Out:      *fkVals[1],
 					Relation: sdkModels.Table(registeredName),
 				}
+				setCreateLog(db.Statement, relationLog(rel))
 				var err error
-				if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
+				if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
 					_, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, txConn.SDKTx(), rel)
 				} else {
 					_, err = surrealdb.InsertRelation[interface{}](db.Statement.Context, dialector.Conn, rel)
@@ -281,200 +292,487 @@ func CreateCallback(db *gorm.DB) {
 		}
 	}
 
-	if reflectValue.Kind() == reflect.Slice || reflectValue.Kind() == reflect.Array {
-		table := sdkModels.Table(db.Statement.Table)
+	createRecords(db, dialector)
+}
 
-		// Build one SDK-safe map per element instead of a raw json.Marshal of the
-		// slice. This mirrors the single-record path: zero-value fields are
-		// skipped (so option<datetime> accepts NONE) and every value goes through
-		// ToSDKValue so datetimes/decimals are sent as CBOR-native types rather
-		// than plain strings (which SurrealDB rejects for typed fields).
-		now := time.Now()
-		objects := make([]map[string]interface{}, 0, reflectValue.Len())
-		for i := 0; i < reflectValue.Len(); i++ {
-			elem := reflectValue.Index(i)
-			for elem.Kind() == reflect.Pointer {
-				elem = elem.Elem()
-			}
-			if db.Statement.Schema != nil && elem.CanAddr() {
-				if f := db.Statement.Schema.LookUpField("CreatedAt"); f != nil {
-					if _, isZero := f.ValueOf(db.Statement.Context, elem); isZero {
-						f.Set(db.Statement.Context, elem, now)
-					}
-				}
-				if f := db.Statement.Schema.LookUpField("UpdatedAt"); f != nil {
-					if _, isZero := f.ValueOf(db.Statement.Context, elem); isZero {
-						f.Set(db.Statement.Context, elem, now)
-					}
-				}
-			}
-			obj := make(map[string]interface{})
-			if db.Statement.Schema != nil {
-				for _, field := range db.Statement.Schema.Fields {
-					if field.DBName == "" {
-						continue
-					}
-					val, isZero := field.ValueOf(db.Statement.Context, elem)
-					if isZero {
-						continue
-					}
-					obj[field.DBName] = TypesM.ToSDKValue(val)
-				}
-			}
-			objects = append(objects, obj)
-		}
-
-		// Route through the interactive transaction if one is open so bulk
-		// inserts participate in db.Transaction(...).
-		var created *[]interface{}
-		var err error
-		if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
-			created, err = surrealdb.Insert[interface{}](db.Statement.Context, txConn.SDKTx(), table, objects)
-		} else {
-			created, err = surrealdb.Insert[interface{}](db.Statement.Context, dialector.Conn, table, objects)
-		}
-		if err != nil {
-			db.AddError(err)
-			return
-		}
-		// Write server-assigned fields (ids, timestamps) back into each element.
-		// json.Unmarshal into db.Statement.Dest does not work here because in the
-		// CreateInBatches path Dest is a (non-pointer) slice value; instead we map
-		// each returned record onto its addressable slice element.
-		if created != nil {
-			recs := *created
-			for i := 0; i < len(recs) && i < reflectValue.Len(); i++ {
-				elem := reflectValue.Index(i)
-				if elem.Kind() == reflect.Pointer {
-					if elem.IsNil() {
-						continue
-					}
-					elem = elem.Elem()
-				}
-				if !elem.CanAddr() {
-					continue
-				}
-				if bb, merr := json.Marshal(recs[i]); merr == nil {
-					_ = json.Unmarshal(bb, elem.Addr().Interface())
-				}
-			}
-		}
-		db.RowsAffected = int64(len(objects))
+// createRecords is the generic (non-edge) create path. It lets GORM's own
+// callbacks.ConvertToCreateValues decide the columns and values, so Create
+// follows GORM semantics: Select/Omit, NowFunc for autoCreateTime and
+// autoUpdateTime, `default:` tag values, zero values written, maps and slices
+// of maps as values, ErrEmptySlice / ErrInvalidData. A row whose primary key
+// is set is stored at the record id it maps to (record_key.go). The rows are
+// then sent with CREATE (one record), INSERT (several records) or, for keyed
+// slices and ON CONFLICT, the SurrealQL INSERT built by insertSQL (upsert.go).
+func createRecords(db *gorm.DB, d *Dialector) {
+	stmt := db.Statement
+	isMap := false
+	switch stmt.Dest.(type) {
+	case map[string]interface{}, *map[string]interface{}, []map[string]interface{}, *[]map[string]interface{}:
+		isMap = true
+	}
+	if !isMap && stmt.Schema == nil {
+		db.AddError(gorm.ErrInvalidValue)
 		return
-	} else {
-		var whatTable = db.Statement.Table
-		var whatRecord *sdkModels.RecordID
+	}
 
-		if db.Statement.Schema != nil {
-			now := time.Now()
-			if field := db.Statement.Schema.LookUpField("CreatedAt"); field != nil {
-				_, isZero := field.ValueOf(db.Statement.Context, db.Statement.ReflectValue)
-				if isZero {
-					field.Set(db.Statement.Context, db.Statement.ReflectValue, now)
-				}
-			}
-			if field := db.Statement.Schema.LookUpField("UpdatedAt"); field != nil {
-				_, isZero := field.ValueOf(db.Statement.Context, db.Statement.ReflectValue)
-				if isZero {
-					field.Set(db.Statement.Context, db.Statement.ReflectValue, now)
-				}
-			}
+	values := callbacks.ConvertToCreateValues(stmt)
+	if db.Error != nil {
+		return
+	}
+
+	var pkField *schema.Field
+	if stmt.Schema != nil {
+		pkField = stmt.Schema.PrioritizedPrimaryField
+		if pkField == nil {
+			pkField = stmt.Schema.LookUpField("id")
 		}
+	}
 
-		if model, ok := db.Statement.Model.(TypesM.Identifiable); ok {
-			if model.GetID() != nil {
-				whatRecord = &model.GetID().RecordID
+	rows := make([]map[string]interface{}, 0, len(values.Values))
+	for _, vals := range values.Values {
+		row := make(map[string]interface{}, len(values.Columns))
+		for j, col := range values.Columns {
+			if j >= len(vals) {
+				break
 			}
-		}
-
-		var createData interface{} = db.Statement.Dest
-		if db.Statement.Schema != nil && db.Statement.ReflectValue.Kind() == reflect.Struct {
-			dataMap := make(map[string]interface{})
-			for _, field := range db.Statement.Schema.Fields {
-				if field.DBName == "" {
-					continue
-				}
-				val, isZero := field.ValueOf(db.Statement.Context, db.Statement.ReflectValue)
-				if !isZero {
-					dataMap[field.DBName] = TypesM.ToSDKValue(val)
-				}
+			v := vals[j]
+			if _, isExpr := v.(clause.Expression); isExpr {
+				continue // e.g. DEFAULT for a defaulted column: leave it to the schema
 			}
-			createData = dataMap
-		}
-
-		// Use sdkTx if inside a GORM transaction so the CREATE participates in
-		// the open transaction (read-your-own-writes).
-		var created *interface{}
-		var err error
-		if txConn, ok := db.Statement.ConnPool.(*SurrealTx); ok {
-			if whatRecord != nil {
-				created, err = surrealdb.Update[interface{}](db.Statement.Context, txConn.SDKTx(), *whatRecord, createData)
-			} else {
-				created, err = surrealdb.Create[interface{}](db.Statement.Context, txConn.SDKTx(), sdkModels.Table(whatTable), createData)
+			var field *schema.Field
+			if stmt.Schema != nil {
+				field = stmt.Schema.LookUpField(col.Name)
 			}
-		} else if whatRecord != nil {
-			created, err = surrealdb.Update[interface{}](db.Statement.Context, dialector.Conn, *whatRecord, createData)
-		} else {
-			created, err = surrealdb.Create[interface{}](db.Statement.Context, dialector.Conn, sdkModels.Table(whatTable), createData)
-		}
-
-		if err != nil {
-			db.AddError(err)
-			return
-		}
-
-		// Set RowsAffected here (not only at the end) because the result-mapping
-		// block below returns early on success; without this, callers like
-		// FirstOrCreate see RowsAffected == 0 after a successful create.
-		db.RowsAffected = 1
-
-		if created != nil {
-			val := reflect.ValueOf(created)
-			if val.Kind() == reflect.Pointer {
-				val = val.Elem()
+			if !isMap && field != nil && skipZeroCreateValue(field, field == pkField, v) {
+				continue
 			}
-			if val.Kind() == reflect.Interface {
-				val = val.Elem()
+			sv, ok, err := createValue(v)
+			if err != nil {
+				db.AddError(fmt.Errorf("surrealdb create: value of %s: %w", col.Name, err))
+				return
 			}
-			var dataToUnmarshal interface{}
-			if val.Kind() == reflect.Slice || val.Kind() == reflect.Array {
-				if val.Len() > 0 {
-					dataToUnmarshal = val.Index(0).Interface()
-				}
-			} else if val.IsValid() {
-				dataToUnmarshal = val.Interface()
-			}
-
-			if db.Statement.Schema != nil && db.Statement.ReflectValue.Kind() == reflect.Struct {
-				bytes, err := json.Marshal(dataToUnmarshal)
-				if err == nil {
-					var resultMap map[string]interface{}
-					if err := json.Unmarshal(bytes, &resultMap); err == nil {
-						for _, field := range db.Statement.Schema.Fields {
-							if val, ok := resultMap[field.DBName]; ok {
-								fieldVal := db.Statement.ReflectValue.FieldByIndex(field.StructField.Index)
-								if fieldVal.CanAddr() {
-									valBytes, err := json.Marshal(val)
-									if err == nil {
-										_ = json.Unmarshal(valBytes, fieldVal.Addr().Interface())
-									}
-								}
-							}
-							// Note: id field also gets mapped here if DBName == "id"
-						}
-						return
+			if ok {
+				if field != nil && field.IndirectFieldType.Kind() == reflect.String {
+					// An integer for a string field (a polymorphic owner id
+					// set from a map / clause.Set): store the field's type.
+					if s, isInt := integerAsString(sv); isInt {
+						sv = s
 					}
 				}
+				row[col.Name] = sv
 			}
-
-			bytes, err := json.Marshal(dataToUnmarshal)
-			if err == nil {
-				if err := json.Unmarshal(bytes, db.Statement.Dest); err != nil {
-					db.AddError(fmt.Errorf("failed to unmarshal create result: %v", err))
+		}
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		// A map with no (selected) keys still creates one empty record.
+		rows = append(rows, map[string]interface{}{})
+	}
+	if isMap && stmt.Schema != nil {
+		// A map leaves out every column it does not name; fill in the model's
+		// `default:` tag values for those, as a struct create does.
+		selectColumns, restricted := stmt.SelectAndOmitColumns(true, false)
+		for _, field := range stmt.Schema.Fields {
+			if field.DBName == "" || field.DefaultValueInterface == nil {
+				continue
+			}
+			if v, ok := selectColumns[field.DBName]; !((ok && v) || (!ok && !restricted)) {
+				continue
+			}
+			sv, ok, err := createValue(field.DefaultValueInterface)
+			if err != nil || !ok {
+				continue
+			}
+			for _, row := range rows {
+				if _, set := row[field.DBName]; !set {
+					row[field.DBName] = sv
 				}
 			}
 		}
 	}
 
-	db.RowsAffected = 1
+	pkName := "id"
+	if pkField != nil && pkField.DBName != "" {
+		pkName = pkField.DBName
+	}
+
+	multi := stmt.ReflectValue.Kind() == reflect.Slice || stmt.ReflectValue.Kind() == reflect.Array
+
+	// The struct value behind each row (none for maps).
+	var elems []reflect.Value
+	if !isMap {
+		if multi {
+			for i := 0; i < stmt.ReflectValue.Len() && i < len(rows); i++ {
+				elems = append(elems, stmt.ReflectValue.Index(i))
+			}
+		} else {
+			elems = []reflect.Value{stmt.ReflectValue}
+		}
+	}
+
+	// Record ids known up front (record_key.go): a RecordID primary key is
+	// the record id itself, any other non-zero primary key maps to table:key
+	// (its column is still written as a field). Rows without one get a
+	// server-generated id.
+	recordIDPK := stmt.Schema == nil || hasRecordIDPrimaryKey(stmt.Schema)
+	// An integer auto-increment primary key (gorm.Model): rows without an id
+	// get one from the table's sequence (autoincrement.go).
+	autoInc := autoIncrementField(stmt.Schema)
+	// seqKey is the column that gets the sequence's integer: the model's
+	// auto-increment key, or `id` for a map created into a table known to be
+	// integer-keyed (Table("users").Create(map)), as an SQL table would.
+	seqKey := ""
+	if autoInc != nil {
+		seqKey = autoInc.DBName
+	} else if isMap && stmt.Schema == nil && d.tableKeyKind(stmt.Table) == keyInteger {
+		seqKey = "id"
+	}
+	ids := make([]*sdkModels.RecordID, len(rows))
+	need := make([]bool, len(rows))
+	keyed, allocate := false, false
+	for i, row := range rows {
+		var id *sdkModels.RecordID
+		if i < len(elems) {
+			id = primaryKeyRecordID(stmt.Context, stmt.Schema, stmt.Table, elems[i])
+		}
+		if id == nil {
+			id = recordIDOf(row[pkName])
+		}
+		if id == nil && isMap && !recordIDPK && len(stmt.Schema.PrimaryFields) == 1 {
+			// A map value names a plain primary key (integer, string): the
+			// record goes to table:key, as for a struct.
+			pk := stmt.Schema.PrimaryFields[0]
+			if v, ok := row[pk.DBName]; ok && v != nil && !reflect.ValueOf(v).IsZero() {
+				if k := recordKeyValue(v); k != nil {
+					id = &sdkModels.RecordID{Table: stmt.Table, ID: k}
+				}
+			}
+		}
+		if id == nil {
+			if seqKey != "" {
+				need[i], allocate = true, true
+				delete(row, seqKey)
+				delete(row, "id")
+			}
+			continue
+		}
+		ids[i], keyed = id, true
+		if recordIDPK {
+			delete(row, pkName)
+		}
+		delete(row, "id")
+	}
+
+	onConflict, hasConflict := createOnConflict(stmt)
+
+	var records []interface{}
+	switch {
+	case allocate:
+		for i, id := range ids {
+			if id != nil {
+				rows[i]["id"] = id
+			}
+		}
+		recs, newIDs, err := insertWithSequence(db, d, stmt.Table, seqKey, rows, need, onConflict, hasConflict, stmt.Schema)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+		records = recs
+		db.RowsAffected = int64(len(records))
+		mapDests := createMapDests(stmt.Dest)
+		for i := range rows {
+			if !need[i] {
+				continue
+			}
+			ids[i] = &sdkModels.RecordID{Table: stmt.Table, ID: newIDs[i]}
+			if autoInc == nil || !autoInc.Readable {
+				continue // `gorm:"->:false"`: the id is not read back
+			}
+			if i < len(elems) {
+				if err := autoInc.Set(stmt.Context, elems[i], newIDs[i]); err != nil {
+					db.AddError(err)
+					return
+				}
+				if len(stmt.Schema.PrimaryFields) > 1 { // table:[id, …]
+					if rid := primaryKeyRecordID(stmt.Context, stmt.Schema, stmt.Table, elems[i]); rid != nil {
+						ids[i] = rid
+					}
+				}
+			} else if i < len(mapDests) {
+				mapDests[i][autoInc.DBName] = newIDs[i]
+			}
+		}
+	case hasConflict || (multi && keyed):
+		for i, id := range ids {
+			if id != nil {
+				rows[i]["id"] = id
+			}
+		}
+		params := map[string]interface{}{"data": rows}
+		query, err := insertSQL(stmt.Schema, stmt.Table, onConflict, hasConflict, params)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+		setCreateLog(stmt, inlineParams(query, params, false))
+		res, err := execTxQuery(db, d, query, params)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+		if res != nil && len(*res) > 0 {
+			r := (*res)[0]
+			if r.Status != "OK" {
+				db.AddError(newStatusError("insert", query, r.Status, r.Result))
+				return
+			}
+			records = asRecordList(r.Result)
+		}
+		db.RowsAffected = int64(len(records))
+	case multi:
+		var created *[]interface{}
+		var err error
+		table := sdkModels.Table(stmt.Table)
+		setCreateLog(stmt, "INSERT INTO "+quoteIdent(stmt.Table)+" "+surrealLiteral(rows))
+		if txConn, ok := txFromStatement(db); ok {
+			created, err = surrealdb.Insert[interface{}](stmt.Context, txConn.SDKTx(), table, rows)
+		} else {
+			created, err = surrealdb.Insert[interface{}](stmt.Context, d.Conn, table, rows)
+		}
+		if err != nil {
+			db.AddError(wrapError("insert", "", err))
+			return
+		}
+		if created != nil {
+			records = *created
+		}
+		db.RowsAffected = int64(len(rows))
+	default:
+		row := rows[0]
+		var created *interface{}
+		var err error
+		target := quoteIdent(stmt.Table)
+		if rid := ids[0]; rid != nil {
+			target = surrealLiteral(rid)
+		}
+		setCreateLog(stmt, "CREATE "+target+" CONTENT "+surrealLiteral(row))
+		if rid := ids[0]; rid != nil {
+			// A known record id: CREATE that exact record (fails if it exists,
+			// like an INSERT with a duplicate primary key).
+			if txConn, ok := txFromStatement(db); ok {
+				created, err = surrealdb.Create[interface{}](stmt.Context, txConn.SDKTx(), *rid, row)
+			} else {
+				created, err = surrealdb.Create[interface{}](stmt.Context, d.Conn, *rid, row)
+			}
+		} else {
+			table := sdkModels.Table(stmt.Table)
+			if txConn, ok := txFromStatement(db); ok {
+				created, err = surrealdb.Create[interface{}](stmt.Context, txConn.SDKTx(), table, row)
+			} else {
+				created, err = surrealdb.Create[interface{}](stmt.Context, d.Conn, table, row)
+			}
+		}
+		if err != nil {
+			db.AddError(wrapError("create", "", err))
+			return
+		}
+		if created != nil {
+			records = asRecordList(*created)
+		}
+		db.RowsAffected = 1
+	}
+
+	// Write server-assigned values (id, schema defaults, computed fields, values
+	// kept on conflict) back into the struct(s). Map values are left untouched.
+	// Records are matched by record id, or by position when every row came
+	// back (INSERT IGNORE returns only the rows it inserted).
+	if isMap || stmt.Schema == nil {
+		return
+	}
+	conflictUpdate := hasConflict && !onConflict.DoNothing
+	byID := make(map[string]interface{}, len(records))
+	for _, r := range records {
+		if m, ok := r.(map[string]interface{}); ok {
+			if rid := extractRecordID(m["id"]); rid != nil {
+				byID[rid.String()] = r
+			}
+		}
+	}
+	aligned := len(records) == len(rows)
+	for i, e := range elems {
+		var rec interface{}
+		if ids[i] != nil {
+			rec = byID[ids[i].String()]
+		}
+		if rec == nil && aligned {
+			rec = records[i]
+		}
+		if rec != nil {
+			// A mapped primary key is already in the value; the stored `id`
+			// is the record id, not the key.
+			writeBackRecord(stmt, e, rec, ids[i] != nil && !recordIDPK, conflictUpdate)
+		}
+	}
+}
+
+// skipZeroCreateValue reports whether a field value is left out of a create.
+// GORM writes zero values, and so does the driver for scalar fields (0, "",
+// false, and the zero types.Duration and types.Decimal, stored as 0s and 0dec).
+// A zero primary key and zero values of non-scalar fields (structs such as
+// time.Time or types.RecordID, nil pointers, slices and maps) are left unset
+// (NONE) instead, so `option<...>` and record fields stay valid. A zero value
+// of a field with a `default:` tag is left out too, so the default applies.
+func skipZeroCreateValue(field *schema.Field, isPK bool, v interface{}) bool {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return true
+	}
+	if !rv.IsZero() {
+		return false
+	}
+	if isPK || field.FieldType.Kind() == reflect.Pointer {
+		return true
+	}
+	if isScalarStructType(field.FieldType) {
+		return field.HasDefaultValue
+	}
+	switch field.FieldType.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return false
+	}
+	return true
+}
+
+var (
+	durationType = reflect.TypeOf(TypesM.Duration{})
+	decimalType  = reflect.TypeOf(TypesM.Decimal{})
+)
+
+// isScalarStructType reports whether t is a driver type that is a struct in Go
+// but a scalar in SurrealDB, whose zero value is a real value (0s, 0dec)
+// rather than "unset".
+func isScalarStructType(t reflect.Type) bool {
+	return t == durationType || t == decimalType
+}
+
+// createValue converts one value for the SDK. ok is false when the value must
+// be left out of the record (nil, NONE or a driver.Valuer returning nil).
+func createValue(v interface{}) (out interface{}, ok bool, err error) {
+	if dv, isValuer, verr := TypesM.ResolveValuer(v); isValuer {
+		if verr != nil {
+			return nil, false, verr
+		}
+		v = dv
+	}
+	out = TypesM.ToSDKValue(v)
+	if out == nil {
+		return nil, false, nil
+	}
+	if _, isNone := out.(*sdkModels.CustomNil); isNone {
+		return nil, false, nil
+	}
+	rv := reflect.ValueOf(out)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+		if rv.IsNil() {
+			return nil, false, nil
+		}
+	}
+	return out, true, nil
+}
+
+// recordIDOf returns the record id held by a converted primary-key value, if
+// it is one (types.RecordID and the SDK RecordID both end up as SDK ids).
+func recordIDOf(v interface{}) *sdkModels.RecordID {
+	switch id := v.(type) {
+	case *sdkModels.RecordID:
+		if id != nil && id.Table != "" {
+			return id
+		}
+	case sdkModels.RecordID:
+		if id.Table != "" {
+			return &id
+		}
+	}
+	return nil
+}
+
+// asRecordList normalizes an SDK result (one record or a list) to a list.
+func asRecordList(v interface{}) []interface{} {
+	val := reflect.ValueOf(v)
+	for val.IsValid() && (val.Kind() == reflect.Pointer || val.Kind() == reflect.Interface) {
+		if val.IsNil() {
+			return nil
+		}
+		val = val.Elem()
+	}
+	if !val.IsValid() {
+		return nil
+	}
+	if val.Kind() == reflect.Slice || val.Kind() == reflect.Array {
+		out := make([]interface{}, val.Len())
+		for i := range out {
+			out[i] = val.Index(i).Interface()
+		}
+		return out
+	}
+	return []interface{}{val.Interface()}
+}
+
+// writeBackRecord copies the fields of a created record into the struct rv,
+// field by field through the schema, so embedded structs (with or without a
+// prefix, by value or by pointer) are handled. Serializer fields keep their Go
+// value: what is stored is their serialized form. With skipKey, the primary
+// key fields and the `id` field are left as they are; with onlyZero, only
+// fields that are still zero in rv are set (an upsert that updated an
+// existing record keeps the values the caller sent, as with GORM on SQL).
+func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{}, skipKey, onlyZero bool) {
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct || !rv.CanAddr() || record == nil {
+		return
+	}
+	m, ok := record.(map[string]interface{})
+	if !ok {
+		b, err := json.Marshal(record)
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(b, &m); err != nil {
+			return
+		}
+	}
+	for _, field := range stmt.Schema.Fields {
+		if field.DBName == "" || field.Serializer != nil || !field.Readable {
+			continue
+		}
+		if skipKey && (field.PrimaryKey || field.DBName == "id") {
+			continue
+		}
+		raw, ok := m[field.DBName]
+		if !ok || isNilValue(raw) {
+			continue
+		}
+		fv := field.ReflectValueOf(stmt.Context, rv)
+		if !fv.CanAddr() {
+			continue
+		}
+		if onlyZero && !fv.IsZero() {
+			continue // the caller's value stays (GORM returns only db-generated values)
+		}
+		// Decoded like a query result (sql.Scanner fields get the stored
+		// driver value), into a fresh value: a Scanner may append.
+		nv := reflect.New(fv.Type())
+		if assignResult(nv.Interface(), raw) == nil {
+			fv.Set(nv.Elem())
+		}
+	}
 }

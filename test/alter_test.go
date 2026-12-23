@@ -3,7 +3,7 @@ package surrealdb_test
 import (
 	"testing"
 
-	"github.com/dailaim/surrealdb-gorm"
+	"github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +20,7 @@ func TestAlterFieldAndTable(t *testing.T) {
 	require.NoError(t, err)
 
 	// --- ALTER FIELD: make it READONLY ---
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 	err = m.MakeFieldReadonly("test_alter", "name")
 	require.NoError(t, err)
 
@@ -93,7 +93,7 @@ func TestAlterFieldValidation(t *testing.T) {
 		db.Exec("REMOVE TABLE IF EXISTS `dummy`")
 	}()
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// No clauses provided should return an error.
 	err := m.AlterField("dummy", "field", surrealdb.AlterFieldOptions{})

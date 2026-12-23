@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	surrealdb "github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	surrealdb "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,12 +20,12 @@ type FileDoc struct {
 // TestFileType round-trips SurrealDB v3 file pointers (CBOR tag 55) through the
 // full driver: create, read, update, and an optional (pointer) field.
 //
-// Gated: the server must run with the experimental files feature
-// (`surreal start --allow-experimental files`); point SURREALDB_DSN at it and
-// set SURREALDB_FILES_TEST=1.
+// Gated: needs SurrealDB v4 (files are stable) or v3 started with
+// `--allow-experimental files`; point SURREALDB_DSN at it and set
+// SURREALDB_FILES_TEST=1.
 func TestFileType(t *testing.T) {
 	if os.Getenv("SURREALDB_FILES_TEST") == "" {
-		t.Skip("set SURREALDB_FILES_TEST=1 against a server started with --allow-experimental files")
+		t.Skip("set SURREALDB_FILES_TEST=1 against SurrealDB v4 (or v3 with --allow-experimental files)")
 	}
 	db := setupDB(t)
 	db.Exec("REMOVE TABLE IF EXISTS file_docs")
@@ -61,10 +61,10 @@ func TestFileType(t *testing.T) {
 // (the field only holds the pointer; content lives in the bucket).
 func TestFileContentIO(t *testing.T) {
 	if os.Getenv("SURREALDB_FILES_TEST") == "" {
-		t.Skip("set SURREALDB_FILES_TEST=1 against a server started with --allow-experimental files")
+		t.Skip("set SURREALDB_FILES_TEST=1 against SurrealDB v4 (or v3 with --allow-experimental files)")
 	}
 	db := setupDB(t)
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 	require.NoError(t, m.DefineBucket("assets", "memory"))
 	t.Cleanup(func() { _ = m.RemoveBucket("assets") })
 
@@ -102,6 +102,15 @@ func TestFileContentIO(t *testing.T) {
 	exists, err = surrealdb.FileExists(db, types.NewFile("assets", "greeting-final.txt"))
 	require.NoError(t, err)
 	require.True(t, exists, "renamed file should exist")
+
+	// typed list options: prefix + limit
+	listing, err = surrealdb.ListFiles(db, "assets", &surrealdb.ListFilesOptions{Prefix: "/greeting-"})
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, "/greeting-final.txt", listing[0].File.Key)
+	listing, err = surrealdb.ListFiles(db, "assets", &surrealdb.ListFilesOptions{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
 
 	require.NoError(t, surrealdb.DeleteFile(db, f))
 	exists, err = surrealdb.FileExists(db, f)

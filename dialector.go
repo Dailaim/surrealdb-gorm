@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
-	"github.com/surrealdb/surrealdb.go"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
+	"github.com/surrealdb/surrealdb.go/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/migrator"
@@ -28,8 +28,29 @@ type Dialector struct {
 	// 0 uses the default (5s), a positive value tunes the check interval, and a
 	// negative value disables reconnection (plain connection).
 	ReconnectInterval time.Duration
-	sqlDB             *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
-	edgeTables        sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
+	// SavePointMaxRecords bounds the emulated savepoints used by nested
+	// db.Transaction calls and tx.SavePoint/RollbackTo (savepoint.go): each
+	// savepoint snapshots the whole database, and SavePoint fails with
+	// ErrSavePointTooLarge when it holds more records than this. 0 uses
+	// DefaultSavePointMaxRecords; a negative value disables savepoints
+	// (ErrSavePointsDisabled).
+	SavePointMaxRecords int
+	sqlDB               *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
+	edgeTables          sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
+	openTxs             sync.Map // set of *surrealdb.Transaction begun by BeginTx and not yet finished
+	keyTables           sync.Map // map[string]keyKind — how each table seen through a model is keyed (autoincrement.go)
+}
+
+// cancelOpenTxs rolls back every interactive transaction still open on the
+// connection (called before the connection is closed).
+func (dialector *Dialector) cancelOpenTxs(ctx context.Context) {
+	dialector.openTxs.Range(func(k, _ any) bool {
+		if tx, ok := k.(*surrealdb.Transaction); ok && !tx.IsClosed() {
+			_ = tx.Cancel(ctx)
+		}
+		dialector.openTxs.Delete(k)
+		return true
+	})
 }
 
 // RegisterEdgeTable marks a table name as a SurrealDB graph edge table.
@@ -131,10 +152,11 @@ func (dialector *Dialector) Initialize(db *gorm.DB) (err error) {
 		dialector.sqlDB = sql.OpenDB(&sdConnector{dialector: dialector})
 	}
 
-	// Disable GORM's implicit per-statement transaction wrapping.
-	db.Config.SkipDefaultTransaction = true
-
-	RegisterCallbacks(db)
+	// GORM's default transaction is kept for what needs it (a create, update
+	// or delete that also writes associations, CreateInBatches); a single
+	// statement does not get one (see beginAssociationTx). SkipDefaultTransaction
+	// turns it off completely, as in GORM.
+	registerCallbacks(db)
 	return nil
 }
 
@@ -150,16 +172,28 @@ func (dialector *Dialector) Migrator(db *gorm.DB) gorm.Migrator {
 	}
 }
 
+// DataTypeOf returns the SurrealDB type for a field. A `type:` tag wins: a
+// SurrealDB type (gorm:"type:record<person>") is used as is and an SQL type
+// name (varchar(50), bigint, timestamp, ...) is mapped to its SurrealDB
+// equivalent; an unknown name falls back to the Go type.
 func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 	// 1. Explicit gorm tag overrides everything: gorm:"type:record<person>"
 	if customType, ok := field.TagSettings["TYPE"]; ok && customType != "" {
-		return customType
+		if t, ok := surrealTypeOf(customType); ok {
+			return t
+		}
 	}
 
 	switch field.DataType {
 	case schema.Bool:
 		return "bool"
 	case schema.Int, schema.Uint:
+		if field.IndirectFieldType.Kind() == reflect.String {
+			// A string foreign key that GORM types after the integer key it
+			// references (polymorphic owner_id): SurrealDB stores the Go
+			// value as is, so the field is a string.
+			return "string"
+		}
 		return "int"
 	case schema.Float:
 		return "float"
@@ -221,8 +255,15 @@ func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 
 	// If the field has a custom GormDataType (e.g. geometry(point), decimal, etc.)
 	// field.DataType will hold that string value.
+	// SQL type names (from a GormDataType or a `type:` tag) are mapped; an
+	// unknown name that came from the tag falls through to the Go kind.
 	if field.DataType != "" {
-		return string(field.DataType)
+		if t, ok := surrealTypeOf(string(field.DataType)); ok {
+			return t
+		}
+		if tag := field.TagSettings["TYPE"]; tag == "" || !strings.EqualFold(tag, string(field.DataType)) {
+			return string(field.DataType)
+		}
 	}
 
 	// Fallback for slices / arrays without a custom GormDataType.
@@ -251,6 +292,18 @@ func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 		}
 		return "array"
 	}
+	switch kind {
+	case reflect.Bool:
+		return "bool"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "int"
+	case reflect.Float32, reflect.Float64:
+		return "float"
+	}
+	if ft == reflect.TypeOf(time.Time{}) {
+		return "datetime"
+	}
 	if kind == reflect.Map || kind == reflect.Struct {
 		return "object"
 	}
@@ -262,7 +315,7 @@ func isLinkType(t reflect.Type) bool {
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
 	}
-	return t.Kind() == reflect.Struct && t.Name() == "Link" && t.PkgPath() == "github.com/dailaim/surrealdb-gorm/types"
+	return t.Kind() == reflect.Struct && t.Name() == "Link" && t.PkgPath() == "github.com/dailaim/surrealdb-gorm/v2/types"
 }
 
 // inferRecordTable tries to discover the target table for a RecordID / Link[T]
@@ -296,7 +349,16 @@ func inferRecordTable(field *schema.Field) string {
 			return rel.FieldSchema.Table
 		}
 		for _, ref := range rel.References {
-			if ref.ForeignKey == field && rel.FieldSchema != nil {
+			if ref.ForeignKey != field {
+				continue
+			}
+			// The table of the referenced primary key: the related model for a
+			// belongs-to, the owner for the has-one/has-many back-reference
+			// GORM registers on the child schema (`_Owner_Children`).
+			if ref.PrimaryKey != nil && ref.PrimaryKey.Schema != nil {
+				return ref.PrimaryKey.Schema.Table
+			}
+			if rel.FieldSchema != nil {
 				return rel.FieldSchema.Table
 			}
 		}
@@ -339,7 +401,7 @@ func extractGenericType(t reflect.Type) reflect.Type {
 		return nil
 	}
 	// Must be types.Link[T]
-	if t.Name() != "Link" || t.PkgPath() != "github.com/dailaim/surrealdb-gorm/types" {
+	if t.Name() != "Link" || t.PkgPath() != "github.com/dailaim/surrealdb-gorm/v2/types" {
 		return nil
 	}
 	// Find the "Data" field (type *T) inside Link[T]
@@ -360,14 +422,26 @@ func (dialector *Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement
 	writer.WriteString(fmt.Sprintf("$p%d", len(stmt.Vars)))
 }
 
+// QuoteTo writes str as a backticked identifier. Like GORM's other dialects,
+// a dotted name is a path: "gorm.user" → `gorm`.`user` (a schema-qualified
+// table, see dialect_rewrite.go); parts already backticked are kept as is.
 func (dialector *Dialector) QuoteTo(writer clause.Writer, str string) {
-	writer.WriteByte('`')
-	writer.WriteString(str)
-	writer.WriteByte('`')
+	for i, part := range splitIdentPath(str) {
+		if i > 0 {
+			writer.WriteByte('.')
+		}
+		writer.WriteByte('`')
+		writer.WriteString(strings.ReplaceAll(part, "`", "\\`"))
+		writer.WriteByte('`')
+	}
 }
 
+// Explain renders sql with its $pN placeholders replaced by vars as SurrealQL
+// literals (strings quoted and escaped, times as d'...', record ids as
+// table:id, nil as NULL, ...). GORM uses it for db.ToSQL and the SQL logger;
+// the result is for reading, the driver always sends parameters separately.
 func (dialector *Dialector) Explain(sql string, vars ...interface{}) string {
-	return sql
+	return explainSQL(sql, vars...)
 }
 
 // ExplainQuery analyzes a SurrealQL query and returns its execution plan.
@@ -396,9 +470,30 @@ type ExplainResult struct {
 	Reasons string `json:"reasons,omitempty"`
 }
 
-// ConnPool stub implementations (real ones live in driver.go)
+// GetDBConn implements gorm.GetDBConnector, so gorm's db.DB() returns the
+// driver's *sql.DB (see sqldriver.go): sqlDB.Close() closes the SurrealDB
+// connection, sqlDB.Ping() checks it, and Stats/pool settings work (they only
+// bound the database/sql layer; all statements share one WebSocket connection).
+func (dialector *Dialector) GetDBConn() (*sql.DB, error) {
+	if dialector.sqlDB == nil {
+		return nil, gorm.ErrInvalidDB
+	}
+	return dialector.sqlDB, nil
+}
+
+// PrepareContext prepares query on the driver's *sql.DB. SurrealDB has no
+// server-side prepared statements: the statement keeps the query text and
+// runs it on each execution. It backs gorm's PrepareStmt mode (see
+// prepared_stmt.go).
 func (dialector *Dialector) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
-	return nil, errors.New("method PrepareContext not implemented")
+	if dialector.sqlDB == nil {
+		return nil, errors.New("surrealdb: connection not initialized")
+	}
+	stmt, err := dialector.sqlDB.PrepareContext(ctx, query)
+	if err == nil {
+		rememberStmtQuery(stmt, query)
+	}
+	return stmt, err
 }
 
 // QueryContext returns real *sql.Rows by delegating to the internal *sql.DB,
@@ -431,9 +526,5 @@ func (dialector *Dialector) BeginTx(ctx context.Context, opts *sql.TxOptions) (g
 	if err != nil {
 		return nil, fmt.Errorf("surrealdb BeginTx: %w", err)
 	}
-	return &SurrealTx{
-		dialector: dialector,
-		ctx:       ctx,
-		sdkTx:     sdkTx,
-	}, nil
+	return newSurrealTx(dialector, ctx, sdkTx), nil
 }

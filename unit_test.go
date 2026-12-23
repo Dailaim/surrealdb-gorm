@@ -6,7 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // normalizeWS collapses runs of whitespace to a single space and trims, so
@@ -72,7 +72,7 @@ func TestRewriteInLists(t *testing.T) {
 }
 
 func TestOptimizeFindByIDList(t *testing.T) {
-	rid := func(s string) *TypesM.RecordID { r, _ := TypesM.ParseRecordID(s); return r }
+	rid := TypesM.MustRecordID
 
 	newStmt := func(sql string, vars ...interface{}) *gorm.DB {
 		stmt := &gorm.Statement{Table: "users", Vars: vars}
@@ -102,5 +102,19 @@ func TestOptimizeFindByIDList(t *testing.T) {
 	optimizeFindByIDList(db)
 	if got := db.Statement.SQL.String(); got != "SELECT * FROM `users` WHERE `name` = $p1" {
 		t.Errorf("no id-in should be untouched, got %q", got)
+	}
+}
+
+func TestListFilesOptionsToSurreal(t *testing.T) {
+	var nilOpts *ListFilesOptions
+	if got := nilOpts.toSurreal(); got != nil {
+		t.Errorf("nil options = %v, want nil", got)
+	}
+	if got := (&ListFilesOptions{}).toSurreal(); got != nil {
+		t.Errorf("empty options = %v, want nil", got)
+	}
+	got := (&ListFilesOptions{Prefix: "/img/", Start: "/img/b", Limit: 10}).toSurreal()
+	if len(got) != 3 || got["prefix"] != "/img/" || got["start"] != "/img/b" || got["limit"] != 10 {
+		t.Errorf("options = %v", got)
 	}
 }

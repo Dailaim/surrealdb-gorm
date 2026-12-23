@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 type PricedItem struct {
@@ -60,8 +60,10 @@ func TestDecimalSchemaFull(t *testing.T) {
 
 	// Update path.
 	require.NoError(t, db.Model(&PricedItem{}).Where("name = ?", "a").Update("price", mustDecimal(t, "9.99")).Error)
-	require.NoError(t, db.Where("name = ?", "a").First(&got).Error)
-	require.Equal(t, "9.99", got.Price.String())
+	// A fresh struct: First(&got) with got.ID set would also filter by that ID.
+	var updated PricedItem
+	require.NoError(t, db.Where("name = ?", "a").First(&updated).Error)
+	require.Equal(t, "9.99", updated.Price.String())
 }
 
 func TestWhereInList(t *testing.T) {

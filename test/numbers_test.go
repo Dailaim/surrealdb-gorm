@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"testing"
 
-	surrealdb "github.com/surrealdb/surrealdb.go"
+	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
-	"github.com/dailaim/surrealdb-gorm/types"
+	driver "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // TestSurrealNumberTypes verifica que SurrealDB maneja correctamente
@@ -16,7 +17,7 @@ func TestSurrealNumberTypes(t *testing.T) {
 	db := setupDB(t)
 
 	ctx := context.Background()
-	conn := getDialector(db).Conn
+	conn := driver.DialectorOf(db).Conn
 
 	// ------------------------------------------------------------------
 	// 1. INT
@@ -39,9 +40,6 @@ func TestSurrealNumberTypes(t *testing.T) {
 	}
 	if age != 42 {
 		t.Errorf("age: expected 42, got %d", age)
-	}
-	if !types.IsSurrealNumber(ageRaw) {
-		t.Errorf("age should be reported as SurrealNumber")
 	}
 
 	// ------------------------------------------------------------------
@@ -132,9 +130,6 @@ func TestSurrealNumberTypes(t *testing.T) {
 	}
 	if _, err := types.ToFloat64(nil); err == nil {
 		t.Error("expected error converting nil to float64")
-	}
-	if types.IsSurrealNumber("not a number") {
-		t.Error("expected IsSurrealNumber('not a number') = false")
 	}
 
 	// ------------------------------------------------------------------

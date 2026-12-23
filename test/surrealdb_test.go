@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 )
 
 // testDSN returns the SurrealDB connection string for the test suite. It can be
@@ -21,10 +21,6 @@ func testDSN() string {
 		return dsn
 	}
 	return "ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root"
-}
-
-func getDialector(db *gorm.DB) *surrealdb.Dialector {
-	return db.ConnPool.(*surrealdb.Dialector)
 }
 
 type User struct {

@@ -6,28 +6,32 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm/schema"
 )
 
+// Identifiable is implemented by models that expose their record id
+// (models.BaseModel does); Link uses it to fill Link.ID from a fetched record.
 type Identifiable interface {
 	GetID() *RecordID
 }
 
-// Link es un tipo inteligente que maneja tanto el ID como el objeto expandido
+// Link is a record<T> reference to a record of T. ID is the linked record id
+// (set it to write the link); Data holds the linked record once it is fetched
+// (db.Preload("Field") or a clauses.Fetch), and is nil otherwise.
 type Link[T any] struct {
 	ID   *RecordID
 	Data *T
 }
 
-// UnmarshalJSON es la magia: decide si vino un string o un objeto
+// UnmarshalJSON accepts either a record id or a fetched record object.
 func (l *Link[T]) UnmarshalJSON(data []byte) error {
 	// 1. Caso FETCH: Intentamos desserializar el objeto completo (T)
 	// Si el primer caracter es '{', es un objeto
 	if len(data) > 0 && data[0] == '{' {
 		var obj T
-		// Use SurrealMapToStruct to respect GORM tags
-		if err := SurrealMapToStruct(&obj, data); err == nil {
+		// Use surrealMapToStruct to respect GORM tags
+		if err := surrealMapToStruct(&obj, data); err == nil {
 			l.Data = &obj
 			// Aquí podrías extraer el ID del objeto si tu struct T tiene campo ID
 			if getter, ok := any(&obj).(Identifiable); ok {
@@ -76,8 +80,8 @@ func (l *Link[T]) Scan(value interface{}) error {
 	// 2. Si empieza con '{', es un objeto (FETCH realizado)
 	if len(data) > 0 && data[0] == '{' {
 		var obj T
-		// Usamos SurrealMapToStruct para respetar tags de GORM (column:...)
-		if err := SurrealMapToStruct(&obj, data); err != nil {
+		// Usamos surrealMapToStruct para respetar tags de GORM (column:...)
+		if err := surrealMapToStruct(&obj, data); err != nil {
 			return err
 		}
 		l.Data = &obj
@@ -91,7 +95,7 @@ func (l *Link[T]) Scan(value interface{}) error {
 
 	// 3. Not an object: treat it as the record ID string (e.g. "book:123").
 	// l.ID may be nil at this point, so always allocate before writing to it
-	// (StringToRecordID has a pointer receiver and would panic on a nil receiver).
+	// (parseInto has a pointer receiver and would panic on a nil receiver).
 	if l.ID == nil {
 		l.ID = &RecordID{}
 	}
@@ -99,13 +103,13 @@ func (l *Link[T]) Scan(value interface{}) error {
 	// JSON string first and fall back to the raw bytes.
 	var idString string
 	if err := json.Unmarshal(data, &idString); err == nil {
-		return l.ID.StringToRecordID(idString)
+		return l.ID.parseInto(idString)
 	}
-	return l.ID.StringToRecordID(string(data))
+	return l.ID.parseInto(string(data))
 }
 
-// Value implementa driver.Valuer (Escritura hacia la BD)
-// Cuando guardas la Persona, solo quieres guardar el ID del libro, no todo el objeto anidado
+// Value implements driver.Valuer: only the linked record id is written, never
+// the nested Data.
 func (l Link[T]) Value() (driver.Value, error) {
 	if l.ID != nil {
 		return l.ID, nil
@@ -130,10 +134,8 @@ func (l Link[T]) Value() (driver.Value, error) {
 	return nil, nil
 }
 
-// MarshalJSON (Para tu API):
-// Esto hace que cuando hagas json.Marshal(persona), el campo "book"
-// no se vea como {"ID": "...", "Data": ...}, sino que devuelva directamente
-// el objeto o el string, haciéndolo transparente para el frontend.
+// MarshalJSON encodes the link as the fetched record when Data is set, and as
+// the record id otherwise (not as {"ID": ..., "Data": ...}).
 func (l Link[T]) MarshalJSON() ([]byte, error) {
 	if l.Data != nil {
 		return json.Marshal(l.Data) // Devuelve el objeto completo
@@ -154,7 +156,7 @@ func (l Link[T]) MarshalCBOR() ([]byte, error) {
 
 // GormDataType returns the SurrealDB record type for this Link.
 // It tries to discover the target table for T (via TableName() or reflection)
-// and returns record<tabla> so that SurrealDB knows the exact reference.
+// and returns record<table> so that SurrealDB knows the exact reference.
 func (Link[T]) GormDataType() string {
 	var zero T
 	v := reflect.ValueOf(&zero).Elem()

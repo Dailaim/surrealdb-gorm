@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // AllTypes struct to verify support for all requested data types
@@ -31,7 +31,7 @@ type AllTypes struct {
 
 	// Simple Geometry
 	Location   types.GeometryPoint // Uses our custom wrapper which has GormDataType
-	LineString types.GeometryLine
+	LineString types.GeometryLineString
 	Polygon    types.GeometryPolygon
 	MultiPoint types.GeometryMultiPoint
 	MultiLine  types.GeometryMultiLineString
@@ -57,21 +57,21 @@ func TestAllTypes(t *testing.T) {
 	// Prepare data
 	now := time.Now().Round(time.Second) // Round for comparison stability
 	// Coordinates [lon, lat]
-	loc := types.NewPoint(-0.118092, 51.509865)
+	loc := types.NewGeometryPoint(-0.118092, 51.509865)
 
 	// Duration: 1h30m
 	durBase, _ := time.ParseDuration("1h30m")
 	dur := types.Duration{Duration: durBase}
 
 	// Other Geometries
-	line := types.NewLineString([][]float64{{0, 0}, {1, 1}})
-	poly := types.NewPolygon([][][]float64{{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}})
-	mpoint := types.NewMultiPoint([][]float64{{0, 0}, {1, 1}})
-	mline := types.NewMultiLineString([][][]float64{{{0, 0}, {1, 1}}, {{2, 2}, {3, 3}}})
-	mpoly := types.NewMultiPolygon([][][][]float64{{{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}}})
+	line := types.NewGeometryLineString([][]float64{{0, 0}, {1, 1}})
+	poly := types.NewGeometryPolygon([][][]float64{{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}})
+	mpoint := types.NewGeometryMultiPoint([][]float64{{0, 0}, {1, 1}})
+	mline := types.NewGeometryMultiLineString([][][]float64{{{0, 0}, {1, 1}}, {{2, 2}, {3, 3}}})
+	mpoly := types.NewGeometryMultiPolygon([][][][]float64{{{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}}})
 	// Collection containing a point
 	coll := types.NewGeometryCollection([]interface{}{
-		types.NewPoint(10, 10),
+		types.NewGeometryPoint(10, 10),
 	})
 
 	data := AllTypes{

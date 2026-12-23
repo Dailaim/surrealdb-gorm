@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/shopspring/decimal"
-	"github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
 // Decimal wraps shopspring/decimal.Decimal for SurrealDB decimal support.
@@ -63,6 +63,11 @@ func (d *Decimal) Scan(value interface{}) error {
 		d.Decimal = val
 		return nil
 	case []byte:
+		// A JSON-encoded string, as database/sql rows carry the SDK's decimal.
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			return d.Scan(s)
+		}
 		return d.Scan(string(v))
 	case float64:
 		d.Decimal = decimal.NewFromFloat(v)
@@ -80,9 +85,7 @@ func (d *Decimal) Scan(value interface{}) error {
 	}
 }
 
+// Value implements driver.Valuer. Zero is "0", not NULL.
 func (d Decimal) Value() (driver.Value, error) {
-	if d.Decimal.IsZero() {
-		return nil, nil
-	}
 	return d.String(), nil
 }

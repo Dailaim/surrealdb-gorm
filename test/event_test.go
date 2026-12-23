@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,7 +21,7 @@ func TestDefineAndRemoveEvent(t *testing.T) {
 	err := db.AutoMigrate(&EventUser{})
 	require.NoError(t, err)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Create a simple event that logs mutations.
 	err = m.DefineEvent("event_users", "test_log", surrealdb.EventOptions{
@@ -57,7 +57,7 @@ func TestDefineAuditEvent(t *testing.T) {
 	err := db.AutoMigrate(&AuditUser{})
 	require.NoError(t, err)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Create an audit event.
 	err = m.DefineAuditEvent("audit_users", "audit_log", "user mutated")
@@ -94,7 +94,7 @@ func TestDefineCreatedAtEvent(t *testing.T) {
 	err := db.Table(tableName).AutoMigrate(&TSUser{})
 	require.NoError(t, err)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Create a created-at event (fires only on CREATE to avoid recursion).
 	err = m.DefineCreatedAtEvent(tableName, "created_at")

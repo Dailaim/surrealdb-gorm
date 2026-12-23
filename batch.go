@@ -7,12 +7,11 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/surrealdb/surrealdb.go"
-	sdkModels "github.com/surrealdb/surrealdb.go/pkg/models"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	gormSchema "gorm.io/gorm/schema"
-
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
 )
 
 // ============================================================================
@@ -72,18 +71,62 @@ func CreateMany(db *gorm.DB, models interface{}) error {
 		for elemVal.Kind() == reflect.Ptr {
 			elemVal = elemVal.Elem()
 		}
+		if !elemVal.IsValid() {
+			return fmt.Errorf("CreateMany: element #%d is invalid: %w", i, gorm.ErrInvalidData)
+		}
 		obj := make(map[string]interface{})
 		for _, field := range s.Fields {
-			if field.DBName == "" {
+			if field.DBName == "" || !field.Creatable {
 				continue
 			}
-			fVal, isZero := field.ValueOf(ctx, elemVal)
-			if isZero {
+			fVal, _ := field.ValueOf(ctx, elemVal)
+			if skipZeroCreateValue(field, field.PrimaryKey, fVal) {
 				continue
 			}
-			obj[field.DBName] = TypesM.ToSDKValue(fVal)
+			sdkVal, ok, err := createValue(fVal)
+			if err != nil {
+				return fmt.Errorf("CreateMany: value of %s: %w", field.DBName, err)
+			}
+			if ok {
+				obj[field.DBName] = sdkVal
+			}
 		}
 		objects = append(objects, obj)
+	}
+
+	// Integer auto-increment key (gorm.Model): ids from the table's sequence,
+	// allocated in the same statement (autoincrement.go).
+	if autoInc := autoIncrementField(s); autoInc != nil {
+		need := make([]bool, len(objects))
+		for i, obj := range objects {
+			var k interface{}
+			if v, ok := obj[autoInc.DBName]; ok && v != nil {
+				k = recordKeyValue(v)
+			}
+			delete(obj, "id")
+			if k == nil {
+				need[i] = true
+				delete(obj, autoInc.DBName)
+				continue
+			}
+			obj["id"] = &sdkModels.RecordID{Table: tableName, ID: k}
+		}
+		records, ids, err := insertWithSequence(db, dialector, tableName, autoInc.DBName, objects, need, clause.OnConflict{}, false, s)
+		if err != nil {
+			return err
+		}
+		records = asRecordList(dialector.unwrapRecordKeys(records, keyInteger))
+		if b, merr := json.Marshal(records); merr == nil {
+			_ = json.Unmarshal(b, models)
+		}
+		for i := 0; i < val.Len(); i++ {
+			if need[i] && autoInc.Readable {
+				if err := autoInc.Set(ctx, val.Index(i), ids[i]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 
 	table := sdkModels.Table(tableName)
@@ -96,7 +139,7 @@ func CreateMany(db *gorm.DB, models interface{}) error {
 		result, err = surrealdb.Insert[interface{}](ctx, dialector.Conn, table, objects)
 	}
 	if err != nil {
-		return err
+		return wrapError("insert", "", err)
 	}
 
 	// Write back IDs (and any server-assigned fields) to the original slice.

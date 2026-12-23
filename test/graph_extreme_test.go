@@ -8,10 +8,11 @@ import (
 	"testing"
 	"time"
 
-	surrealdb "github.com/surrealdb/surrealdb.go"
+	surrealdb "github.com/surrealdb/surrealdb.go/v2"
 
-	"github.com/dailaim/surrealdb-gorm/models"
-	"github.com/dailaim/surrealdb-gorm/types"
+	driver "github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 	"gorm.io/gorm"
 )
 
@@ -120,7 +121,7 @@ func TestMultiLevelGraphTraversal(t *testing.T) {
 
 	// Verificar via native query que ambos edges existen
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM store_products WHERE in = $in AND out = $out",
 		map[string]interface{}{"in": &store.ID.RecordID, "out": &product.ID.RecordID},
 	)
@@ -139,7 +140,7 @@ func TestMultiLevelGraphTraversal(t *testing.T) {
 		t.Errorf("stock mismatch: got %v, want 42", stockNum)
 	}
 
-	results2, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results2, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM category_products WHERE in = $in AND out = $out",
 		map[string]interface{}{"in": &category.ID.RecordID, "out": &product.ID.RecordID},
 	)
@@ -199,7 +200,7 @@ func TestCyclicGraph(t *testing.T) {
 		{bob.ID.String(), charlie.ID.String(), "bob->charlie"},
 		{charlie.ID.String(), alice.ID.String(), "charlie->alice"},
 	} {
-		results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+		results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 			"SELECT * FROM friendships WHERE in = $in AND out = $out",
 			map[string]interface{}{"in": &alice.ID.RecordID, "out": &bob.ID.RecordID},
 		)
@@ -281,7 +282,7 @@ func TestBulkGraphOperations(t *testing.T) {
 	// Verificar via native query que cada buyer tiene 5 productos
 	ctx := context.Background()
 	for i := 0; i < nBuyers; i++ {
-		results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+		results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 			fmt.Sprintf("SELECT * FROM %s->wishlists->products", buyers[i].ID.String()),
 			nil,
 		)
@@ -365,7 +366,7 @@ func TestMultipleEdgeTypes(t *testing.T) {
 	// Verificar que cada edge está en su tabla correspondiente
 	ctx := context.Background()
 	for _, tbl := range []string{"wishlists", "purchases", "views"} {
-		results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+		results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 			fmt.Sprintf("SELECT * FROM %s WHERE in = $in AND out = $out", tbl),
 			map[string]interface{}{"in": &buyer.ID.RecordID, "out": &product.ID.RecordID},
 		)
@@ -414,7 +415,7 @@ func TestPreloadWithComplexQuery(t *testing.T) {
 	// Verificar que el buyer tiene los 5 productos via native query
 	// (Preload masivo con graph traversal tiene limitaciones de cardinality)
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		fmt.Sprintf("SELECT * FROM %s->wishlists->products", buyer.ID.String()),
 		nil,
 	)
@@ -483,7 +484,7 @@ func TestSoftDeleteInGraph(t *testing.T) {
 	// los records relacionados se traen sin el WHERE principal.
 	// Verificamos que la edge sigue existiendo y que p1 está soft-deleted.
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		"SELECT * FROM wishlists WHERE in = $in",
 		map[string]interface{}{"in": &buyer.ID.RecordID},
 	)
@@ -715,7 +716,7 @@ func TestRawGraphTraversal(t *testing.T) {
 
 	// Native graph traversal (db.Raw no está implementado en nuestro driver)
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		fmt.Sprintf("SELECT * FROM %s->wishlists->products", buyer.ID.String()),
 		nil,
 	)
@@ -866,7 +867,7 @@ func TestReversePreloadMassive(t *testing.T) {
 
 	// Verificar via native query que todos los buyers están conectados al producto
 	ctx := context.Background()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		fmt.Sprintf("SELECT * FROM wishlists WHERE out = %s", product.ID.String()),
 		nil,
 	)
@@ -940,7 +941,7 @@ func TestNativeGraphTraversalPerformance(t *testing.T) {
 	// Query nativa con graph traversal filtrando por ID del buyer
 	ctx := context.Background()
 	start := time.Now()
-	results, err := surrealdb.Query[[]map[string]interface{}](ctx, getDialector(db).Conn,
+	results, err := surrealdb.Query[[]map[string]interface{}](ctx, driver.DialectorOf(db).Conn,
 		fmt.Sprintf("SELECT * FROM %s->wishlists->products", buyer.ID.String()),
 		nil,
 	)

@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"sort"
+	"strconv"
 	"time"
 
-	"github.com/surrealdb/surrealdb.go"
+	"github.com/surrealdb/surrealdb.go/v2"
+	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 
-	TypesM "github.com/dailaim/surrealdb-gorm/types"
+	TypesM "github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
 // ============================================================================
@@ -22,13 +25,21 @@ import (
 // to implement a database/sql driver and open a *sql.DB with sql.OpenDB.
 //
 // This layer is ADDITIVE: the normal GORM callbacks (Create/Query/Update/Delete)
-// still run through executeSQL and the SDK directly. It only backs the raw-row
+// still run through executeSQL and the SDK directly. It backs the raw-row
 // paths — db.Raw(sql).Rows(), db.ScanRows, LIVE SELECT / SHOW CHANGES scanning —
-// that previously failed because QueryContext was a stub.
+// and is the *sql.DB that gorm's db.DB() returns (Dialector.GetDBConn): Ping,
+// Close (closes the SurrealDB connection) and Stats work; pool settings
+// (SetMaxOpenConns, ...) only bound this layer, since every sdConn shares the
+// Dialector's single multiplexed WebSocket connection. Inside
+// db.Transaction(...) the same layer is used, with the SDK transaction passed
+// through the context (withSDKTx).
 // ============================================================================
 
 // sdConnector is a database/sql driver.Connector backed by an existing
 // SurrealDB connection owned by the Dialector.
+//
+// It is also an io.Closer: sql.DB.Close (the *sql.DB returned by gorm's
+// db.DB()) closes the SurrealDB connection, as it would for any SQL driver.
 type sdConnector struct {
 	dialector *Dialector
 }
@@ -41,6 +52,19 @@ func (c *sdConnector) Connect(_ context.Context) (driver.Conn, error) {
 }
 
 func (c *sdConnector) Driver() driver.Driver { return sdDriver{} }
+
+// Close rolls back the interactive transactions still open on the
+// Dialector's SurrealDB connection, then closes it. database/sql calls it
+// once, from sql.DB.Close.
+func (c *sdConnector) Close() error {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.dialector.cancelOpenTxs(ctx)
+	return c.dialector.Conn.Close(ctx)
+}
 
 // sdDriver exists to satisfy driver.Connector.Driver(). Open is unused because
 // connections are created via sql.OpenDB(connector), not sql.Open(name, dsn).
@@ -58,8 +82,81 @@ type sdConn struct {
 	dialector *Dialector
 }
 
-func (c *sdConn) Prepare(string) (driver.Stmt, error) {
-	return nil, fmt.Errorf("surrealdb: Prepare not supported; queries run via QueryerContext")
+// Prepare returns a statement that keeps only the query text: SurrealDB has
+// no server-side prepared statements. It exists so *sql.DB.Prepare and gorm's
+// PrepareStmt mode work.
+func (c *sdConn) Prepare(query string) (driver.Stmt, error) {
+	return c.PrepareContext(context.Background(), query)
+}
+
+// PrepareContext is Prepare, binding the statement to the SDK transaction
+// carried by ctx (see withSDKTx), if any.
+func (c *sdConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return nil, fmt.Errorf("surrealdb: connection not initialized")
+	}
+	tx, _ := ctx.Value(sdkTxCtxKey{}).(*surrealdb.Transaction)
+	return &sdStmt{conn: c, query: query, tx: tx}, nil
+}
+
+// Ping checks that the SurrealDB connection answers a trivial query.
+func (c *sdConn) Ping(ctx context.Context) error {
+	if c.dialector == nil || c.dialector.Conn == nil {
+		return driver.ErrBadConn
+	}
+	if _, err := surrealdb.Query[interface{}](ctx, c.dialector.Conn, "RETURN true", nil); err != nil {
+		return &Error{Op: "ping", Err: err}
+	}
+	return nil
+}
+
+// sdStmt is a "prepared" statement: the query text, run through the owning
+// sdConn on every execution (on tx when it was prepared inside one).
+type sdStmt struct {
+	conn  *sdConn
+	query string
+	tx    *surrealdb.Transaction
+}
+
+func (s *sdStmt) Close() error { return nil }
+
+// NumInput returns -1: database/sql does not check the argument count.
+func (s *sdStmt) NumInput() int { return -1 }
+
+// ctx routes an execution: to the transaction carried by the execution's
+// context, else to the one the statement was prepared in, if any.
+func (s *sdStmt) ctx(ctx context.Context) context.Context {
+	if tx, ok := ctx.Value(sdkTxCtxKey{}).(*surrealdb.Transaction); ok && tx != nil {
+		return ctx
+	}
+	if s.tx != nil {
+		return withSDKTx(ctx, s.tx)
+	}
+	return ctx
+}
+
+func (s *sdStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	return s.conn.ExecContext(s.ctx(ctx), s.query, args)
+}
+
+func (s *sdStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return s.conn.QueryContext(s.ctx(ctx), s.query, args)
+}
+
+func (s *sdStmt) Exec(args []driver.Value) (driver.Result, error) {
+	return s.ExecContext(context.Background(), namedValues(args))
+}
+
+func (s *sdStmt) Query(args []driver.Value) (driver.Rows, error) {
+	return s.QueryContext(context.Background(), namedValues(args))
+}
+
+func namedValues(args []driver.Value) []driver.NamedValue {
+	out := make([]driver.NamedValue, len(args))
+	for i, v := range args {
+		out[i] = driver.NamedValue{Ordinal: i + 1, Value: v}
+	}
+	return out
 }
 
 func (c *sdConn) Close() error { return nil }
@@ -85,12 +182,51 @@ func (c *sdConn) params(args []driver.NamedValue) map[string]interface{} {
 	return params
 }
 
+// sdkTxCtxKey is the context key under which surrealTx passes its SDK
+// transaction to the database/sql layer, so raw-row reads issued inside
+// db.Transaction(...) run on that transaction instead of the shared connection.
+type sdkTxCtxKey struct{}
+
+// withSDKTx returns ctx carrying tx for sdConn to route queries through.
+func withSDKTx(ctx context.Context, tx *surrealdb.Transaction) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sdkTxCtxKey{}, tx)
+}
+
+// run executes query on the transaction carried by ctx (see withSDKTx), or on
+// the shared connection when there is none.
+func (c *sdConn) run(ctx context.Context, query string, params map[string]interface{}) (*[]surrealdb.QueryResult[interface{}], error) {
+	if tx, ok := ctx.Value(sdkTxCtxKey{}).(*surrealdb.Transaction); ok && tx != nil {
+		return surrealdb.Query[interface{}](ctx, tx, query, params)
+	}
+	return surrealdb.Query[interface{}](ctx, c.dialector.Conn, query, params)
+}
+
+// runDirect runs a statement built by a driver callback (see runStatement):
+// the query is already final SurrealQL and the arguments are named SDK
+// values, so both are sent unchanged, and the full results go to sink.
+func (c *sdConn) runDirect(ctx context.Context, sink *directResults, query string, args []driver.NamedValue) error {
+	params := make(map[string]interface{}, len(args))
+	for _, a := range args {
+		params[a.Name] = a.Value
+	}
+	results, err := c.run(ctx, query, params)
+	sink.res = results
+	return err
+}
+
 func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
 	}
-	query = rewriteInLists(query)
-	results, err := surrealdb.Query[interface{}](ctx, c.dialector.Conn, query, c.params(args))
+	if sink, ok := directResultsOf(ctx); ok {
+		return newRows(nil), c.runDirect(ctx, sink, query, args)
+	}
+	params := c.params(args)
+	query = rewriteSQLText(query, params)
+	results, err := c.run(ctx, query, params)
 	if err != nil {
 		return nil, &Error{Op: "query", Query: query, Err: err}
 	}
@@ -101,15 +237,25 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 	if res.Status != "OK" {
 		return nil, newStatusError("query", query, res.Status, res.Result)
 	}
-	return newRows(res.Result), nil
+	// users:5 → 5 for tables keyed by a plain value (autoincrement.go), so
+	// the id scans into a uint / string field.
+	result := c.dialector.unwrapRecordKeys(res.Result, keyUnknown)
+	if plan, ok := ctx.Value(rawJoinRowsCtxKey{}).(*joinPlan); ok {
+		return segmentRows(plan, result), nil // raw SQL join (raw_join.go)
+	}
+	return newRowsFor(query, result), nil
 }
 
 func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
 	}
-	query = rewriteInLists(query)
-	results, err := surrealdb.Query[interface{}](ctx, c.dialector.Conn, query, c.params(args))
+	if sink, ok := directResultsOf(ctx); ok {
+		return driverResult{}, c.runDirect(ctx, sink, query, args)
+	}
+	params := c.params(args)
+	query = rewriteSQLText(query, params)
+	results, err := c.run(ctx, query, params)
 	if err != nil {
 		return nil, &Error{Op: "exec", Query: query, Err: err}
 	}
@@ -121,7 +267,7 @@ func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.Na
 		}
 		n = int64(countResult(res.Result))
 	}
-	return DriverResult{Rows: n}, nil
+	return driverResult{Rows: n}, nil
 }
 
 // sdRows implements driver.Rows over a SurrealDB result set. Column names are
@@ -131,6 +277,7 @@ type sdRows struct {
 	columns []string
 	rows    []interface{}
 	idx     int
+	flat    bool // rows are positional value lists (segmentRows)
 }
 
 // newRows normalizes a SurrealDB result (usually []interface{} of maps, but also
@@ -178,6 +325,10 @@ func (r *sdRows) Next(dest []driver.Value) error {
 	row := r.rows[r.idx]
 	r.idx++
 
+	if r.flat {
+		r.nextFlat(row, dest)
+		return nil
+	}
 	if m, ok := row.(map[string]interface{}); ok {
 		for i, col := range r.columns {
 			if i >= len(dest) {
@@ -211,6 +362,24 @@ func toDriverValue(v interface{}) driver.Value {
 		return x
 	case time.Time:
 		return x
+	case sdkModels.CustomDateTime:
+		// SurrealDB datetimes decode to this SDK type; hand them over as
+		// time.Time so they scan into time.Time fields (e.g. created_at).
+		return x.Time
+	case *sdkModels.CustomDateTime:
+		if x == nil {
+			return nil
+		}
+		return x.Time
+	case sdkModels.RecordID:
+		// Record ids become their SurrealQL text (`table:id`), which
+		// types.RecordID.Scan parses back and string columns can hold.
+		return TypesM.RecordID{RecordID: x}.String()
+	case *sdkModels.RecordID:
+		if x == nil {
+			return nil
+		}
+		return TypesM.RecordID{RecordID: *x}.String()
 	case int:
 		return int64(x)
 	case int8:
@@ -222,7 +391,7 @@ func toDriverValue(v interface{}) driver.Value {
 	case int64:
 		return x
 	case uint:
-		return int64(x)
+		return uintDriverValue(uint64(x))
 	case uint8:
 		return int64(x)
 	case uint16:
@@ -230,7 +399,7 @@ func toDriverValue(v interface{}) driver.Value {
 	case uint32:
 		return int64(x)
 	case uint64:
-		return int64(x)
+		return uintDriverValue(x)
 	case float32:
 		return float64(x)
 	case float64:
@@ -242,6 +411,17 @@ func toDriverValue(v interface{}) driver.Value {
 		}
 		return b
 	}
+}
+
+// uintDriverValue converts an unsigned integer to a driver.Value. database/sql
+// has no unsigned type: a value above math.MaxInt64 (a u64 from SurrealDB 4)
+// goes as its decimal text, which still scans into uint64, string and decimal
+// destinations, instead of wrapping around to a negative int64.
+func uintDriverValue(u uint64) driver.Value {
+	if u > math.MaxInt64 {
+		return strconv.FormatUint(u, 10)
+	}
+	return int64(u)
 }
 
 // countResult reports how many records a result value represents.

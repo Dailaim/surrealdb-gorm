@@ -3,9 +3,11 @@ package models
 import (
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm/types"
+	"github.com/dailaim/surrealdb-gorm/v2/types"
 )
 
+// BaseModel is the struct to embed in regular (node) models: a SurrealDB record
+// id, created/updated timestamps maintained by GORM, and soft delete.
 type BaseModel struct {
 	ID        *types.RecordID  `gorm:"primaryKey;type:record;<-:create" json:"id,omitempty"`
 	CreatedAt time.Time        `json:"created_at,omitempty"`
@@ -13,10 +15,13 @@ type BaseModel struct {
 	DeletedAt *types.DeletedAt `gorm:"index;softDelete:true" json:"deleted_at,omitempty"`
 }
 
+// GetID returns the record id (nil before the record is created).
 func (m *BaseModel) GetID() *types.RecordID {
 	return m.ID
 }
 
+// EdgeBaseModel is Edge plus created/updated timestamps and soft delete. Embed
+// it (instead of BaseModel) in edge models that need them.
 type EdgeBaseModel[T any, U any] struct {
 	Edge[T, U]
 	CreatedAt time.Time        `json:"created_at,omitempty"`

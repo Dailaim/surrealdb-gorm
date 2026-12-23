@@ -3,7 +3,7 @@ package surrealdb_test
 import (
 	"testing"
 
-	surrealdb "github.com/dailaim/surrealdb-gorm"
+	surrealdb "github.com/dailaim/surrealdb-gorm/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -11,7 +11,7 @@ import (
 // SEQUENCE (SurrealDB v3+) plus the generic Define escape hatch.
 func TestDefineStatements(t *testing.T) {
 	db := setupDB(t)
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// PARAM
 	require.NoError(t, m.DefineParam("endpointBase", `"https://example.com"`))

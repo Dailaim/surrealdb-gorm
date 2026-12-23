@@ -1,9 +1,9 @@
 services:
   surrealdb:
-    # v3+ is required for interactive transactions, ALTER FIELD, and DROP
-    # CHANGEFEED. The `latest` tag is still 2.x, so we use `nightly` (3.x) until
-    # a stable v3 tag ships — pin it then for reproducible CI.
-    image: surrealdb/surrealdb:nightly
+    # Supported servers: v3.3+ and v4.x (the range of surrealdb.go v2); CI tests
+    # the latest v3.3, v4.0 and v4.1 patches (plus nightly, non-blocking).
+    # Override with SURREALDB_VERSION=v3.3.5 docker compose up -d
+    image: surrealdb/surrealdb:${SURREALDB_VERSION:-v4.1.4}
     ports:
       - "8000:8000"
     command: start --user root --pass root

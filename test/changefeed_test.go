@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dailaim/surrealdb-gorm"
-	"github.com/dailaim/surrealdb-gorm/models"
+	"github.com/dailaim/surrealdb-gorm/v2"
+	"github.com/dailaim/surrealdb-gorm/v2/models"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +23,7 @@ func TestChangefeed(t *testing.T) {
 	err := db.Table(tableName).AutoMigrate(&CFUser{})
 	require.NoError(t, err)
 
-	m := surrealdb.Migrator{Migrator: db.Migrator().(surrealdb.Migrator).Migrator}
+	m := surrealdb.MigratorOf(db)
 
 	// Enable changefeed with 1 hour retention.
 	err = m.SetTableChangefeed(tableName, "1h", false)
