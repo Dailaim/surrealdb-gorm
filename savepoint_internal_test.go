@@ -6,11 +6,17 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
+// detEnc encodes maps with sorted keys. The server sends each record with a
+// stable key order, which the snapshot diff relies on; cbor.Marshal of a Go map
+// uses random order, so the same row could differ byte-wise between two
+// snapshots and show up as a spurious update.
+var detEnc, _ = cbor.CoreDetEncOptions().EncMode()
+
 func spTable(t *testing.T, relation, normal bool, rows ...map[string]any) *tableSnapshot {
 	t.Helper()
 	ts := &tableSnapshot{relation: relation, normal: normal, rows: map[string]cbor.RawMessage{}}
 	for _, r := range rows {
-		raw, err := cbor.Marshal(r)
+		raw, err := detEnc.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
 		}
