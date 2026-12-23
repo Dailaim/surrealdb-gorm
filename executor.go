@@ -98,7 +98,7 @@ func asDriverValue(v interface{}) (interface{}, bool) {
 	case int32:
 		return int64(x), true
 	case uint64:
-		return int64(x), true
+		return uintDriverValue(x), true
 	case uint32:
 		return int64(x), true
 	case float32:

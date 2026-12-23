@@ -34,6 +34,19 @@ func TestToDriverValueSDKTypes(t *testing.T) {
 	}
 }
 
+func TestToDriverValueLargeUnsigned(t *testing.T) {
+	// A u64 above MaxInt64 must not wrap around to a negative int64.
+	if got := toDriverValue(uint64(18446744073709551615)); got != "18446744073709551615" {
+		t.Fatalf("max uint64: want its decimal text, got %#v", got)
+	}
+	if got := toDriverValue(uint64(42)); got != int64(42) {
+		t.Fatalf("small uint64: want int64 42, got %#v", got)
+	}
+	if got, ok := asDriverValue(uint64(1 << 63)); !ok || got != "9223372036854775808" {
+		t.Fatalf("asDriverValue 2^63: want its decimal text, got %#v", got)
+	}
+}
+
 func TestWithSDKTx(t *testing.T) {
 	tx := &surrealdb.Transaction{}
 	ctx := withSDKTx(context.Background(), tx)

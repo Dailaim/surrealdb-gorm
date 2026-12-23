@@ -10,6 +10,9 @@ provenance and the exact local modifications.
 `REPORT.md` is the triage of the current results; `expected_failures.txt` lists
 every test that currently fails or crashes.
 
+SurrealDB's own cross-SDK conformance scenarios (surrealdb-protocol) run through
+a separate adapter in [`protocol/`](protocol/README.md).
+
 ## Run
 
 Start a server (any SurrealDB 3.3+ / 4.x):
