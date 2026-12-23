@@ -6,7 +6,7 @@
 
 A [GORM v2](https://gorm.io) driver for [SurrealDB](https://surrealdb.com), mapping GORM's relational model onto SurrealDB's document-graph hybrid database using native SurrealQL.
 
-> **Status**: v2.0.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK); CI tests the latest v3.3, v4.0 and v4.1 patch releases. The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
+> **Status**: v2.0.0 — stable API. Supports SurrealDB **v3.3+ and v4.x** (the range of the `surrealdb.go` v2 SDK); CI tests the latest v3.3, v4.0 and v4.1 patch releases and runs GORM's own test suite (372/398 pass, [details](#compatibility)). `gorm.Model` works as-is. The driver creates the namespace/database on connect if missing and auto-reconnects on transient WebSocket drops.
 
 ---
 
@@ -94,16 +94,117 @@ v1.x keeps working for SurrealDB < 3.3 at the old path.
 | `RegisterCallbacks`, `CreateCallback`, `QueryCallback`, ... | nothing: registered automatically by `gorm.Open` |
 | `SurrealTx`, `DriverResult` | `db.Transaction(...)` / `surrealdb.Transaction(...)`; `sql.Result` |
 | matching error text (`strings.Contains(err.Error(), "already contains")`) | `errors.Is(err, surrealdb.ErrUniqueViolation)` and the other sentinels |
+| `m.RenameTableTo(old, new)` | `m.RenameTable(old, new)` (GORM's method; table names or models) |
+| `m.GetIndexes(...)` returning the driver's index type, `Option()` containing `UNIQUE` | `[]gorm.Index` backed by `*migrator.Index`; check `Unique()` |
 
-Behavior changes to check:
+### Behavior changes to check before upgrading
 
-- `RecordID.String()` / JSON now escape like SurrealDB (`users:⟨john-doe⟩`,
+v2 follows GORM's semantics much more closely (it passes 372 of the 398 tests of
+GORM's own suite; see [Compatibility](#compatibility)). Code that relied on the
+old, looser behavior can notice these changes.
+
+**Writes are safer — some calls that "worked" now return an error:**
+
+- `Update`/`Updates`/`UpdateColumn(s)`/`Delete` with no `WHERE` and no primary key
+  return `gorm.ErrMissingWhereClause` and send nothing (before, they hit every
+  row). Use `db.Session(&gorm.Session{AllowGlobalUpdate: true})` for real global
+  writes.
+- `db.Delete(&[]T{a, b})` and `db.Delete(&v)` on models without `models.BaseModel`
+  delete only those records (before, the whole table). `Where(cond).Delete(&v)`
+  honors `cond`. `RowsAffected` is exact.
+- `size:n` / `type:varchar(n)` on strings is enforced (`ASSERT string::len(...) <= n`):
+  a longer value fails with `ErrSchemaViolation`, like `VARCHAR(n)`. Existing rows
+  are not re-checked.
+- The `unique` tag creates a UNIQUE index (it was ignored).
+- `AutoMigrate` defines foreign keys for relations (SurrealDB events named
+  `fk_<table>_<field>`, honoring `constraint:OnDelete/OnUpdate`), so a child row
+  pointing at a missing parent fails with `ErrForeignKeyViolation`. Opt out with
+  `gorm.Config{DisableForeignKeyConstraintWhenMigrating: true}`. It also migrates
+  related models, like GORM (`IgnoreRelationshipsWhenMigrating` opts out).
+- `ToSDKValue` refuses values SurrealDB would reject or silently change
+  (decimals beyond 28 fractional digits, negative `types.Duration`, datetimes
+  outside years -262143..262142, malformed UUIDs, invalid geometries): the query
+  fails instead of storing something else.
+
+**Values are stored differently:**
+
+- `types.UUID` is a native `uuid` (was a string). Existing `string` fields
+  holding UUID text need `ALTER FIELD ... TYPE uuid`, or keep a `string` Go field.
+- A zero `types.Duration` / `types.Decimal` is stored as `0s` / `0dec` (was NONE).
+  `IS NONE` filters no longer match new zero rows.
+- `types.Decimal.Value()` of zero is `"0"` (was NULL); `types.DateTime` text is the
+  UTC instant with nanoseconds (was milliseconds, sometimes the wrong instant).
+- `RecordID.String()` / JSON escape like SurrealDB (`users:⟨john-doe⟩`,
   `article:⟨10⟩` for a string id, `article:10` for an int id), and
   `ParseRecordID("users:john-doe")` is an error (escape it or use `NewRecordID`).
+- Models with a non-`RecordID` primary key (string, int, composite) are stored
+  at `table:<key>` (`langs:⟨en⟩`, `users:5`, `t:['a', 1]`); `gorm.Model` ids come
+  from a sequence. **Records written by v1 for such models have random ids**, so
+  key-based `Save`/`Update`/`Delete`/`First(&v, id)` will not find them: re-insert
+  that data (e.g. `INSERT INTO new_table (SELECT ...)` with the new ids) before
+  upgrading. `models.BaseModel` / `RecordID` models are unaffected.
+
+**Reads return more faithful results:**
+
+- Reading into `map[string]any` (no model) returns native values: `time.Time`,
+  `int64`, `models.RecordID`, … (was JSON-decoded strings and `float64`).
+- `SELECT *` into a struct clears fields the record does not have (as SQL NULL
+  does) instead of keeping the previous values; `Find` into a non-empty slice
+  replaces it.
+- `LIKE` is case-sensitive, as in standard SQL; use `ILIKE` for case-insensitive.
+- Unquoted column names in conditions match the model's columns
+  case-insensitively (`Where("Code = ?")` finds `code`), as in SQL.
+- Reading a table that was never defined is `ErrTableNotFound` (SurrealDB 3+
+  errors instead of returning no rows).
+
+**Transactions and errors:**
+
+- The driver no longer forces `SkipDefaultTransaction`: GORM's default
+  transaction wraps writes of models with relationships or hooks (so a failing
+  association or `AfterSave` hook rolls the write back). Set
+  `SkipDefaultTransaction: true` to opt out.
+- Write conflicts inside GORM's default transaction (and single statements
+  outside any transaction) are retried automatically; your own
+  `db.Transaction(...)` is never retried and still returns `ErrTransactionConflict`.
+- Nested `db.Transaction` / `SavePoint` / `RollbackTo` work (they returned
+  "unsupported driver"); each savepoint reads the database, capped by
+  `Dialector.SavePointMaxRecords` (10 000 by default).
 - Errors from `Create`, `CreateMany`, `Delete`, commit and `Transaction` are
-  `*surrealdb.Error`, prefixed `surrealdb <op>: `.
-- `class:MTREE` indexes fail in `AutoMigrate` (use `class:HNSW`);
-  `class:FULLTEXT` emits `FULLTEXT ANALYZER <name> BM25`.
+  `*surrealdb.Error`, prefixed `surrealdb <op>: `. More sentinels:
+  `ErrForeignKeyViolation`, `ErrThrown`, `ErrQueryTimeout`, `ErrTableNotFound`,
+  `ErrNotExecuted`, `ErrUnsupportedSQL`.
+- Each statement is logged once, as the SurrealQL actually sent with its values.
+
+**Indexes:** `class:MTREE` fails in `AutoMigrate` (removed in SurrealDB 3; use
+`class:HNSW`); `class:FULLTEXT` emits `FULLTEXT ANALYZER <name> BM25`.
+
+---
+
+## Compatibility
+
+The driver is checked against the official test suites of both projects, on
+SurrealDB v3.3, v4.0 and v4.1 (CI), with the tests unmodified:
+
+| Suite | Result |
+|---|---|
+| **GORM's own test suite** (v1.31.2, the one GORM runs for Postgres/MySQL/SQLite; `conformance/gorm`) | **372 of 398 pass, 0 fail**; 6 do not apply to SurrealDB (below); 20 are Postgres/MySQL/GaussDB-specific tests that GORM itself skips on other dialects |
+| **SurrealDB cross-SDK scenarios** (`surrealdb-protocol` v0.15.0; `conformance/protocol`) | 32 pass; the rest are SDK-only operations the ORM does not expose (sessions, import/export, streaming), recorded in `expected_results.tsv` |
+| **SurrealDB CBOR vectors** (`surrealdb-protocol` v0.15.0) | every vector that maps to a driver type round-trips (`types/protocol_vectors_test.go`) |
+| Driver's own suite (`./test/`) | ~240 integration tests + unit tests, 0 failures |
+
+SQL features are emulated in SurrealQL: `Joins()`/`InnerJoins()` and raw
+`[LEFT|INNER] JOIN`, table aliases, `FROM (subquery)`, scalar/correlated
+subqueries and `EXISTS`, `CASE WHEN`, `COALESCE`, `LIKE`/`ILIKE`,
+`GROUP BY`/`HAVING`, `DISTINCT`, foreign keys with `ON DELETE/UPDATE`, nested
+transactions/savepoints, `PrepareStmt`, `Preload` with `LimitPerRecord`.
+Shapes that cannot be emulated faithfully (`RIGHT`/`FULL`/`CROSS JOIN`, `USING`,
+`UNION`, multi-table `FROM`) fail with `ErrUnsupportedSQL`, never with wrong rows.
+
+The 6 GORM tests that do not apply (reasons in
+[`conformance/not_applicable.txt`](./conformance/not_applicable.txt)) check
+SQL-only details: exact SQL text (`TestToSQL`, `TestSoftDelete`), the `varchar`
+type name, a view built from a `JOIN`, GORM's 6-digit float formatting in logs,
+and a nested-field path that SQL rejects but SurrealQL accepts.
 
 ---
 
@@ -738,8 +839,8 @@ Starts SurrealDB at `ws://localhost:8000/rpc`.
 Tests are split into **unit** (no database) and **integration** (require a running SurrealDB):
 
 ```bash
-# Unit tests — pure logic, no server needed
-go test . ./types/
+# Unit tests — pure logic, no server needed (includes the SurrealDB CBOR vectors)
+go test . ./types/ ./internal/...
 
 # Integration tests — need SurrealDB (see Docker above)
 SURREALDB_DSN="ws://localhost:8000/rpc?namespace=test&database=test&username=root&password=root" \
@@ -760,34 +861,62 @@ SURREALDB_FILES_TEST=1 SURREALDB_DSN="ws://localhost:8001/rpc?namespace=test&dat
   go test ./test/ -run TestFileType
 ```
 
+The official suites (see [Compatibility](#compatibility)) have their own runners,
+which fail only when a result is worse than the one recorded:
+
+```bash
+# GORM's own test suite (conformance/README.md); label = server version line
+SURREALDB_DSN="ws://localhost:8000/rpc?namespace=test&database=conf&username=root&password=root" \
+  ./conformance/run.sh v4.1
+
+# SurrealDB's cross-SDK scenarios (conformance/protocol/README.md; needs bun)
+SURREAL_URL=http://localhost:8000 ./conformance/protocol/run.sh v4.0.2
+```
+
 ---
 
 ## Architecture
 
 ```
-doc.go              Package overview (pkg.go.dev)
-surrealdb.go        Open(), New(Config), Relate(), MigratorOf(), DialectorOf()
-connection.go       Auto-reconnecting WebSocket connection (rews)
-dialector.go        Dialector, DataTypeOf, edge table registry
-driver.go           ConnPool, ExecContext, BeginTx, SQL rewrites
-executor.go         Query execution, tx routing, logging, parameter serialization
-result_scan.go      Result decoding through gorm.Scan (Scanner, serializer, maps, NULL)
-errors.go           Typed *surrealdb.Error + sentinels (errors.Is)
-sqldriver.go        database/sql/driver layer → real *sql.Rows
-callback_create.go  GORM CREATE → SurrealDB Create/InsertRelation/Relate
-callback_update.go  GORM UPDATE → SurrealDB MERGE/UPDATE
-callback_delete.go  GORM DELETE → SurrealDB DELETE / soft-delete
-callback_query.go   GORM SELECT → SurrealQL SELECT
-callback_row.go     GORM Row/Rows callback
-migrator.go         AutoMigrate, DEFINE TABLE/FIELD/INDEX (incl. vector)
-define.go           DEFINE PARAM/FUNCTION/SEQUENCE/USER helpers
-alter.go            ALTER TABLE/FIELD, changefeed, migration helpers
-transaction.go      Native interactive Tx (v3+) + raw Tx builder
-types/              Custom Go↔SurrealDB type system (CBOR-safe)
-models/             BaseModel, EdgeBaseModel, Edge[T,U]
-clauses/            FETCH, graph SELECT clause extensions
-docs/reference/     SurrealDB reference docs (separate module; not in the Go module zip)
-llms.txt            Compact usage guide for AI coding assistants
+doc.go               Package overview (pkg.go.dev)
+surrealdb.go         Open(), New(Config), Relate(), MigratorOf(), DialectorOf()
+query.go             Query / QueryAs / ResultAs: typed raw SurrealQL per statement
+connection.go        Auto-reconnecting WebSocket connection (rews)
+dialector.go         Dialector, DataTypeOf, BeginTx, edge table registry
+register.go          Callback registration, default transaction
+driver.go            ConnPool ExecContext (raw Exec path)
+sqldriver.go         database/sql/driver layer: *sql.DB for db.DB(), real *sql.Rows
+executor.go          Query execution, tx routing, parameter serialization
+result_scan.go       Result decoding through gorm.Scan (Scanner, serializer, maps, NULL)
+errors.go            Typed *surrealdb.Error + sentinels (errors.Is)
+explain.go           $pN → SurrealQL literals for logs, ToSQL and DryRun
+callback_*.go        GORM CREATE / QUERY / UPDATE / DELETE / ROW / RAW / edge callbacks
+upsert.go            OnConflict / Save upserts (INSERT ... ON DUPLICATE KEY UPDATE)
+record_key.go        Primary key → record id mapping (RecordID, string, int, composite)
+autoincrement.go     gorm.Model integer ids from DEFINE SEQUENCE
+sql_rewrite.go       SQL → SurrealQL rewrites (NOT, LIKE, aggregates, GROUP ALL, IN lists)
+dialect_rewrite.go   Tokenizer: table aliases, FROM (subquery), CASE WHEN, COALESCE, schema.table
+subquery_rewrite.go  Scalar and correlated subqueries
+exists_rewrite.go    EXISTS (subquery)
+join_emulate.go      Joins()/InnerJoins() emulation; join_decode.go maps the rows back
+raw_join.go          Raw [LEFT|INNER] JOIN in db.Raw(...) via the same emulation
+join_rewrite.go      many2many association JOINs → IN (SELECT ...)
+column_case.go       Case-insensitive column names in built queries
+preload_limit.go     Preload with LimitPerRecord (instead of ROW_NUMBER())
+constraint.go        Foreign keys (ON DELETE/UPDATE) as SurrealDB events
+migrator.go          AutoMigrate, DEFINE TABLE/FIELD/INDEX (incl. vector), ColumnTypes
+define.go, alter.go  DEFINE / ALTER helpers, changefeed, migration helpers
+transaction.go       Native interactive Tx (v3+) + raw Tx builder
+savepoint.go         SavePoint / RollbackTo for nested transactions
+prepared_stmt.go     PrepareStmt: statements through GORM's statement cache
+tx_retry.go          Retry of retryable write conflicts (GORM-managed transactions)
+live.go              Live queries
+types/               Custom Go↔SurrealDB type system (CBOR-safe)
+models/              BaseModel, EdgeBaseModel, Edge[T,U]
+clauses/             FETCH, graph SELECT clause extensions
+conformance/         GORM's official suite + SurrealDB protocol scenarios (separate modules)
+docs/reference/      SurrealDB reference docs (separate module; not in the Go module zip)
+llms.txt             Compact usage guide for AI coding assistants
 ```
 
 ---
@@ -795,8 +924,11 @@ llms.txt            Compact usage guide for AI coding assistants
 ## Limitations
 
 - **Single connection (no pool)**: requests are serialized over one mutex-guarded WebSocket. Correct and concurrency-safe (transactions are UUID-tagged), but not a throughput pool.
-- **Preload cardinality**: SurrealDB `FETCH` returns only the first related record for 1:N edges. Use raw `SELECT ... FETCH` for bulk graph traversal.
-- **Interactive transactions** require SurrealDB v3+ (WebSocket only).
+- **Preload over graph edges** (`FETCH` on record links): SurrealDB `FETCH` returns only the first related record for 1:N edges; use raw `SELECT ... FETCH` for bulk graph traversal. Foreign-key relations (`UserID uint`, has-many, many2many join tables) preload normally.
+- **Interactive transactions and live queries** need a WebSocket DSN (`ws://`). An `http://` DSN connects, but has neither (a SurrealDB HTTP limitation).
+- **Savepoints** (nested `db.Transaction`) snapshot the database inside the transaction, so they cost a read of every table; `Dialector.SavePointMaxRecords` caps it (10 000 by default; above it `ErrSavePointTooLarge`; set `DisableNestedTransaction` to avoid savepoints). Schema changes are not rolled back to a savepoint.
+- **SQL that cannot be emulated** (`RIGHT`/`FULL`/`CROSS JOIN`, `USING`, `UNION`, several tables in `FROM`, a schema other than the connected database) fails with `ErrUnsupportedSQL`.
+- **Foreign keys** are SurrealDB events: rows written before the constraint existed are not re-checked, and a relation without an `OnDelete` action allows deleting a referenced row (SQL's default would refuse it).
 - **`PrepareStmt`** caches statement *text* in GORM's cache (SurrealDB has no server-side prepared statements); single-record CREATE, bulk INSERT and RELATE are SDK calls and bypass it. `db.DB()` returns a `*sql.DB` whose `Close` closes the connection; its pool settings open no extra connections.
 - **Reconnection** recovers transient drops (server stays up, token valid); a full server restart that wipes state / regenerates signing keys is not recoverable.
 - **`set<T>`** is not auto-coerced from arrays on write. The **`file`** type (via `types.File`) is stable on 4.x; 3.x needs `--allow-experimental files`.

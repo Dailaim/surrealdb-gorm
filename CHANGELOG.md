@@ -97,6 +97,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `default:` tag still gets its default. Queries that found such rows with
   `IS NONE` no longer match newly written zero values; use `= 0s` / `= 0dec`.
   Old NONE rows still read back as zero.
+- **GORM semantics that change existing behavior** (each is also listed under
+  Added/Fixed; see the README section "Upgrading from v1"):
+  - `Update`/`Updates`/`UpdateColumn(s)`/`Delete` with no conditions and no
+    primary key return `gorm.ErrMissingWhereClause` (they used to touch every
+    row); `AllowGlobalUpdate` lifts it.
+  - The `unique` tag creates a UNIQUE index (it was ignored), and `AutoMigrate`
+    defines foreign keys for relations (`ErrForeignKeyViolation` on a missing
+    parent; opt out with `DisableForeignKeyConstraintWhenMigrating`) and
+    migrates related models (`IgnoreRelationshipsWhenMigrating` opts out).
+  - The driver no longer forces `SkipDefaultTransaction`: GORM's default
+    transaction wraps writes of models with relationships or hooks.
+  - Reading into `map[string]any` without a model returns native values
+    (`time.Time`, `int64`, `models.RecordID`) instead of JSON-decoded strings and
+    `float64`; `SELECT *` into a struct clears fields the record lacks.
+  - `LIKE` is case-sensitive (standard SQL); use `ILIKE` for case-insensitive.
+  - Models with a non-`RecordID` primary key (string, int, composite) are stored
+    at `table:<key>` and `gorm.Model` ids come from a sequence; records written
+    by v1 for such models have random ids and are not found by key-based
+    `Save`/`Update`/`Delete`/`First(&v, id)` — re-insert that data.
+  - Each statement is logged once, as the SurrealQL sent with its values (the
+    driver used to log its own line besides GORM's).
 
 ### Added
 

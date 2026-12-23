@@ -61,7 +61,7 @@ The v1 path `github.com/dailaim/surrealdb-gorm` (without `/v2`) is the old API; 
 - Don't write `BEGIN`/`COMMIT` yourself through `db.Exec`; use `db.Transaction` or `surrealdb.Transaction` (or send the whole block through `surrealdb.Query`).
 - Don't run `LIVE SELECT` through `db.Raw`; use `surrealdb.Live`.
 - Don't import the SDK (`github.com/surrealdb/surrealdb.go/v2`) for normal work; everything above goes through GORM and this package.
-- Don't use v1 names: `LiveSelect`, `KillLiveQuery`, `StringToRecordID`, `NewPoint`, `GeometryLine`, `MustInt64`, `RegisterCallbacks`, `SurrealTx`, `Relate(ctx, dialector, "a:1", "edge", "b:2")`, `db.Migrator().(surrealdb.Migrator)`, `db.Dialector.(*surrealdb.Dialector)`.
+- Don't use v1 names: `LiveSelect`, `KillLiveQuery`, `StringToRecordID`, `NewPoint`, `GeometryLine`, `MustInt64`, `RegisterCallbacks`, `SurrealTx`, `Relate(ctx, dialector, "a:1", "edge", "b:2")`, `db.Migrator().(surrealdb.Migrator)`, `db.Dialector.(*surrealdb.Dialector)`, `m.RenameTableTo` (use `m.RenameTable`).
 
 ## Docs
 
