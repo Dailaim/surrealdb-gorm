@@ -256,6 +256,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Scalar subqueries used as a value compared with or stored an array of
+  rows.** `Where("age >= (?)", db.Select("AVG(age)")…)`, the same inside
+  `Having`, and `Update("name", db.Model(&Company{}).Select("name").Where("companies.id = users.company_id"))`
+  now read the subquery's single value: a one-expression `(SELECT …)` in
+  operand or `SET` position becomes `(SELECT expr AS __scalar … GROUP ALL |
+  LIMIT 1)[0].__scalar`, with references to the enclosing table turned into
+  `$parent.col` (plain integer/string keys compared through `record::id`).
+  `IN (SELECT …)` membership is unchanged.
+
 - **GORM's generics association API (`Set(clause.Association{...})`) on
   many2many relationships failed with a parse error.** SQL `EXISTS (SELECT …)`
   subqueries are now translated: one correlated equality becomes a semi-join
