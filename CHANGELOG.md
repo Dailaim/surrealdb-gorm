@@ -244,6 +244,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Every statement was logged twice** (once by the driver, once by GORM's
+  processor), and the driver's line came before the preload statements it
+  triggered. The driver now leaves the SurrealQL it sends in `Statement.SQL`
+  and GORM logs it exactly once, in GORM's order, with values inlined by
+  `Dialector.Explain` (also `Rows()`, `Raw`/`Exec`, transactions,
+  `ErrRecordNotFound` and error lines). Creates log the equivalent SurrealQL
+  (`CREATE t CONTENT {…}`, `INSERT INTO t […]`, the id-allocating script, `RELATE …`)
+  instead of a bare ``CREATE `t` ``.
+- **Raw conditions written with a column's Go spelling matched nothing**:
+  `Where("Code = ?", …)` on a field stored as `code`. SQL databases treat
+  unquoted identifiers case-insensitively, SurrealDB field names are
+  case-sensitive. An unquoted identifier in a built query, update, delete or
+  `Rows()` that equals, ignoring case, exactly one column of the statement's
+  model is now written with that column's name (quoted text, `$params`, paths,
+  function names and `Raw` SQL are left alone).
+- **A hook error did not roll back a model without relationships**: GORM's
+  default transaction was only opened for models with associations, so an
+  `AfterSave`/`AfterCreate`/`AfterDelete` error left the write (and the hook's
+  own writes) in place. It is now also opened for models with lifecycle hooks
+  (unless `SkipHooks` or `SkipDefaultTransaction`).
+- **A `DryRun` session's `Exec` ran the statement.** It now only builds it, as in
+  GORM (`Statement.SQL`/`Vars` keep the text as given, nothing is sent).
+
 - **GORM's generics association API (`Set(clause.Association{...})`) on
   many2many relationships failed with a parse error.** SQL `EXISTS (SELECT …)`
   subqueries are now translated: one correlated equality becomes a semi-join

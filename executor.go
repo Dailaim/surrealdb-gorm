@@ -233,18 +233,16 @@ func executeSQL(db *gorm.DB) {
 	// `id` compared with plain integer keys → record ids (autoincrement.go).
 	mapKeyComparisons(db)
 	sql := db.Statement.SQL.String()
+	var params map[string]interface{}
 
-	// Emit the final SurrealQL to GORM's logger so db.Debug(), slow-query
-	// logging, and error logging all work. `sql` is captured by reference, so
-	// the closure reports the fully-rewritten statement regardless of which
-	// return path fires.
+	// GORM's processor logs Statement.SQL with Dialector.Explain(SQL, Vars)
+	// once every callback has run (db.Debug(), slow-query and error logging).
+	// Leave the final SurrealQL there instead of tracing it here, so each
+	// statement is logged exactly once, in GORM's order (preloads before the
+	// statement that triggered them). `sql` and `params` are captured by
+	// reference: every return path reports the fully-rewritten statement.
 	defer reportResult(db)
-	begin := time.Now()
-	defer func() {
-		db.Logger.Trace(db.Statement.Context, begin, func() (string, int64) {
-			return sql, db.RowsAffected
-		}, db.Error)
-	}()
+	defer func() { setLoggedSQL(db.Statement, sql, params) }()
 
 	// Map table name to canonical form
 	actualTable := db.Statement.Table
@@ -396,7 +394,7 @@ func executeSQL(db *gorm.DB) {
 	sql = rewriteNot(sql)
 
 	vars := db.Statement.Vars
-	params := make(map[string]interface{})
+	params = make(map[string]interface{})
 	isUpdate := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sql)), "UPDATE ")
 	for i, v := range vars {
 		if rid, ok := v.(*TypesM.RecordID); ok && rid != nil {

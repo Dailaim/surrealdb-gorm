@@ -675,6 +675,7 @@ func insertWithSequence(db *gorm.DB, d *Dialector, table, extraKey string, rows 
 	ask := n
 	for attempt := 0; attempt < maxAllocAttempts; attempt++ {
 		params["sg_ask"] = ask
+		setCreateLog(db.Statement, inlineParams(query, params, false))
 		res, err := execTxQuery(db, d, query, params)
 		if err != nil {
 			return nil, nil, err

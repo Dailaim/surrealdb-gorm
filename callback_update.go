@@ -153,6 +153,9 @@ func updateCallback(db *gorm.DB) {
 			db.Statement.BuildClauses = append(db.Statement.BuildClauses, "WHERE")
 		}
 		db.Statement.Build(db.Statement.BuildClauses...)
+		if !db.DryRun {
+			foldColumnCase(db) // Where("Code = ?") on column `code` (column_case.go)
+		}
 	}
 
 	if db.DryRun || db.Error != nil {
