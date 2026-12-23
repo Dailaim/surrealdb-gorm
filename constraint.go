@@ -60,6 +60,10 @@ type foreignKey struct {
 	// table's primary key: entry j is the index into Columns of the j-th part
 	// of the record key, so the parent is found with record::exists.
 	RefKey []int `json:"refKey,omitempty"`
+	// IDPart is set when the referenced table has a composite record key that
+	// includes the `id` column but the constraint refers to only part of it
+	// (tags(id) of tags:[1, 'ZH']): the position of `id` in the record key.
+	IDPart *int `json:"idPart,omitempty"`
 	// IntKey marks columns that hold a string referencing an integer key.
 	IntKey     []bool `json:"intKey,omitempty"`
 	RecordLink bool   `json:"recordLink,omitempty"`
@@ -129,6 +133,11 @@ func newForeignKey(d *Dialector, c *schema.Constraint, table string) (*foreignKe
 			fk.RefKey = append(fk.RefKey, idx)
 		}
 	}
+	if fk.RefKey == nil {
+		if p, ok := schemaKeyKind(c.ReferenceSchema).compositeIDIndex(); ok {
+			fk.IDPart = &p
+		}
+	}
 	return fk, nil
 }
 
@@ -166,6 +175,8 @@ func (fk *foreignKey) refValue(v string, i int) string {
 	expr := "record::id(" + id + ")"
 	if p := fk.keyPart(i); len(fk.RefKey) > 1 && p >= 0 {
 		expr += fmt.Sprintf("[%d]", p)
+	} else if fk.IDPart != nil {
+		expr += fmt.Sprintf("[%d]", *fk.IDPart)
 	}
 	return expr
 }

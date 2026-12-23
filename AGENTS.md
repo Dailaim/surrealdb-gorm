@@ -319,6 +319,12 @@ has-one, has-many, polymorphic, many2many with a join table) stay in
 (`types.Link`/`SliceLink`) become `FETCH`, and many2many through an edge table a
 graph traversal in the SELECT list.
 
+Generics `LimitPerRecord(n)` makes GORM wrap the preload query in
+`SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY fk ORDER BY …) AS
+gorm_preload_rnn …) t WHERE gorm_preload_rnn <= n`; `preload_limit.go`
+(hooked at the top of `buildQuerySQL`) replaces it with a block
+`{ LET $gorm_rows = (<inner ORDER BY …>); RETURN <first n per fk> }`.
+
 `FETCH` is SurrealDB's native graph traversal. The driver implements those
 `Preload`s using native `FETCH out` / `FETCH in` where possible. However,
 SurrealDB FETCH has cardinality limits (returns only the first related record

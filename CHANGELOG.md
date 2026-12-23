@@ -112,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-statement / typed results; `db.Raw` stays the way to scan into structs.
 - Sentinel `ErrNotExecuted`: a statement abandoned because an earlier statement
   of its `BEGIN ... COMMIT` block failed (or the block was cancelled).
+- GORM generics `Preload(..., func(q gorm.PreloadBuilder) error {
+  q.LimitPerRecord(n) })` works: GORM's `ROW_NUMBER() OVER (PARTITION BY fk
+  ORDER BY …)` subquery is emulated server-side with a SurrealQL block that
+  reads the related rows once (ordered) and keeps the first `n` per parent
+  (`array::filter` + `array::slice`), keeping the requested order.
 - Sentinel errors `ErrThrown` (a SurrealQL `THROW`, also from a function or a
   `DEFINE EVENT`), `ErrQueryTimeout` (a statement past its `TIMEOUT`) and
   `ErrTableNotFound` (a read from a table that was never defined, which
@@ -265,6 +270,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `$parent.col` (plain integer/string keys compared through `record::id`).
   `IN (SELECT …)` membership is unchanged.
 
+- Emulated foreign keys that refer to `id` alone of a table keyed by a
+  composite primary key including `id` (`many2many:…;ForeignKey:id;References:id`
+  on `blogs:[1, 'ZH']`) compared the whole array record key with the column
+  and rejected every join row; they now compare the `id` part of the key
+  (`record::id(id)[0]`), in the check event and in OnDelete/OnUpdate actions.
 - **GORM's generics association API (`Set(clause.Association{...})`) on
   many2many relationships failed with a parse error.** SQL `EXISTS (SELECT …)`
   subqueries are now translated: one correlated equality becomes a semi-join
