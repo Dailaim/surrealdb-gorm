@@ -106,6 +106,12 @@ func (m Migrator) AutoMigrate(dst ...interface{}) error {
 			if err := m.defineIndexes(stmt, exists); err != nil {
 				return err
 			}
+			// Relationship constraints living on this table (constraint.go).
+			if !isEdge {
+				if err := m.defineForeignKeys(stmt); err != nil {
+					return err
+				}
+			}
 			// gorm.Model / integer auto-increment key: the id sequence.
 			if autoIncrementField(stmt.Schema) != nil {
 				if err := m.DB.Exec(fmt.Sprintf("DEFINE SEQUENCE IF NOT EXISTS %s START 1", quoteIdent(sequenceName(tableName)))).Error; err != nil {
@@ -167,7 +173,9 @@ func (m Migrator) GetTables() ([]string, error) {
 // DropTable removes the tables for the given models or table names, with all
 // their records, fields and indexes (REMOVE TABLE IF EXISTS), and the id
 // sequence of a model with an integer auto-increment key (or of a table given
-// by name), so its ids start at 1 again. Missing tables are not an error.
+// by name), so its ids start at 1 again. Like DROP TABLE ... CASCADE, foreign
+// key constraints of other tables that refer to it are removed too. Missing
+// tables are not an error.
 func (m Migrator) DropTable(values ...interface{}) error {
 	values = m.ReorderModels(values, false)
 	for i := len(values) - 1; i >= 0; i-- {
@@ -180,7 +188,10 @@ func (m Migrator) DropTable(values ...interface{}) error {
 					return err
 				}
 			}
-			return m.DB.Exec(fmt.Sprintf("REMOVE TABLE IF EXISTS `%s`", stmt.Table)).Error
+			if err := m.DB.Exec(fmt.Sprintf("REMOVE TABLE IF EXISTS `%s`", stmt.Table)).Error; err != nil {
+				return err
+			}
+			return m.dropForeignKeysOf(stmt.Table)
 		}); err != nil {
 			return err
 		}
@@ -215,20 +226,41 @@ func (m Migrator) getExistingTables() (map[string]string, error) {
 // information_schema SQL that SurrealDB rejects, so these are overridden to use
 // SurrealDB's native introspection.
 func (m Migrator) tableInfo(table string) (fields, indexes map[string]string, err error) {
+	defs, err := m.tableDefs(table)
+	return defs.Fields, defs.Indexes, err
+}
+
+// tableDefinitions holds the DEFINE statements of a table from INFO FOR TABLE.
+type tableDefinitions struct {
+	Fields  map[string]string `json:"fields"`
+	Indexes map[string]string `json:"indexes"`
+	Events  map[string]string `json:"events"`
+}
+
+// tableDefs returns the field, index and event definitions of a table (empty
+// maps when it does not exist).
+func (m Migrator) tableDefs(table string) (tableDefinitions, error) {
+	empty := tableDefinitions{Fields: map[string]string{}, Indexes: map[string]string{}, Events: map[string]string{}}
 	conn, err := m.conn()
 	if err != nil {
-		return nil, nil, err
+		return empty, err
 	}
-	type info struct {
-		Fields  map[string]string `json:"fields"`
-		Indexes map[string]string `json:"indexes"`
-	}
-	res, err := surrealdb.Query[info](m.ctx(), conn,
-		fmt.Sprintf("INFO FOR TABLE `%s`", table), nil)
+	res, err := surrealdb.Query[tableDefinitions](m.ctx(), conn,
+		fmt.Sprintf("INFO FOR TABLE %s", quoteIdent(table)), nil)
 	if err != nil || res == nil || len(*res) == 0 {
-		return map[string]string{}, map[string]string{}, err
+		return empty, err
 	}
-	return (*res)[0].Result.Fields, (*res)[0].Result.Indexes, nil
+	defs := (*res)[0].Result
+	if defs.Fields == nil {
+		defs.Fields = empty.Fields
+	}
+	if defs.Indexes == nil {
+		defs.Indexes = empty.Indexes
+	}
+	if defs.Events == nil {
+		defs.Events = empty.Events
+	}
+	return defs, nil
 }
 
 // columnName resolves a struct field name or DB column name to the DB column name.
@@ -406,7 +438,7 @@ func (m Migrator) GetIndexes(dst interface{}) ([]gorm.Index, error) {
 		sort.Strings(names)
 		for _, name := range names {
 			p := parseIndexDefinition(indexes[name])
-			idx := migrator.Index{TableName: stmt.Table, NameValue: name, ColumnList: p.Columns, OptionValue: p.Rest}
+			idx := &migrator.Index{TableName: stmt.Table, NameValue: name, ColumnList: p.Columns, OptionValue: p.Option()}
 			idx.UniqueValue.Bool, idx.UniqueValue.Valid = p.Unique, true
 			idx.PrimaryKeyValue.Valid = true
 			result = append(result, idx)
@@ -434,9 +466,12 @@ func (m Migrator) ColumnTypes(dst interface{}) ([]gorm.ColumnType, error) {
 		if err != nil {
 			return err
 		}
+		// Unique means a unique constraint (the uni_<table>_<column> index of
+		// a `unique` tag), not any unique index, as in GORM's SQL dialects.
 		uniqueCols := map[string]bool{}
-		for _, def := range indexes {
-			if p := parseIndexDefinition(def); p.Unique && len(p.Columns) == 1 {
+		for name, def := range indexes {
+			if p := parseIndexDefinition(def); p.Unique && len(p.Columns) == 1 &&
+				name == m.DB.NamingStrategy.UniqueName(stmt.Table, p.Columns[0]) {
 				uniqueCols[p.Columns[0]] = true
 			}
 		}
@@ -621,19 +656,40 @@ func fieldDefinition(dialector *Dialector, tableName string, field *schema.Field
 	}
 
 	// ASSERT: explicit gorm:"assert:<expr>" wins; otherwise NOT NULL fields
-	// get a non-empty assertion.
+	// get a non-empty assertion. A string `size:` (or varchar(n)) limit is
+	// enforced like VARCHAR(n) and reported back by ColumnTypes as the length.
+	var asserts []string
 	if assertExpr, ok := field.TagSettings["ASSERT"]; ok && assertExpr != "" {
-		parts = append(parts, "ASSERT "+assertExpr)
+		asserts = append(asserts, assertExpr)
 	} else if field.NotNull {
-		parts = append(parts, "ASSERT $value != NONE AND $value != NULL")
+		asserts = append(asserts, "$value != NONE AND $value != NULL")
+	}
+	if n := stringSizeLimit(field, dataType); n > 0 {
+		if len(asserts) == 1 && field.TagSettings["ASSERT"] != "" {
+			asserts[0] = "(" + asserts[0] + ")"
+		}
+		asserts = append(asserts, lengthAssert(n))
+	}
+	if len(asserts) > 0 {
+		parts = append(parts, "ASSERT "+strings.Join(asserts, " AND "))
 	}
 
 	// REFERENCE for typed record fields (record<T> or array<record<T>>).
+	// A relationship constraint's OnDelete (constraint:OnDelete:CASCADE) wins.
 	if strings.Contains(dataType, "record<") {
-		if field.NotNull {
-			parts = append(parts, "REFERENCE ON DELETE REJECT")
-		} else {
+		switch referenceOnDelete(field) {
+		case "CASCADE":
+			parts = append(parts, "REFERENCE ON DELETE CASCADE")
+		case "SET NULL", "SET DEFAULT":
 			parts = append(parts, "REFERENCE ON DELETE UNSET")
+		case "RESTRICT", "NO ACTION":
+			parts = append(parts, "REFERENCE ON DELETE REJECT")
+		default:
+			if field.NotNull {
+				parts = append(parts, "REFERENCE ON DELETE REJECT")
+			} else {
+				parts = append(parts, "REFERENCE ON DELETE UNSET")
+			}
 		}
 	}
 
@@ -709,12 +765,13 @@ func (m Migrator) removeObsoleteFields(stmt *gorm.Statement, isEdge bool) error 
 
 // schemaIndexes returns the indexes declared on the model: index/uniqueIndex
 // tags plus a UNIQUE index named like GORM's unique constraint
-// (uni_<table>_<column>) for each `unique` field not already covered by a
-// single-column unique index.
+// (uni_<table>_<column>) for each `unique` field, as SQL databases create
+// both for a field tagged `unique;uniqueIndex`. ColumnTypes reports a column
+// as unique only for that constraint index, like GORM's SQL dialects.
 func (m Migrator) schemaIndexes(stmt *gorm.Statement) []*schema.Index {
 	indexes := stmt.Schema.ParseIndexes()
 	for _, field := range stmt.Schema.Fields {
-		if !field.Unique || field.DBName == "" || field.IgnoreMigration || field.UniqueIndex != "" || field.PrimaryKey {
+		if !field.Unique || field.DBName == "" || field.IgnoreMigration || field.PrimaryKey {
 			continue
 		}
 		indexes = append(indexes, &schema.Index{
@@ -733,6 +790,19 @@ func (m Migrator) defineIndexes(stmt *gorm.Statement, wait bool) error {
 	var existing map[string]string
 	if wait {
 		_, existing, _ = m.tableInfo(stmt.Table)
+		// A field that is no longer `unique` loses its unique constraint.
+		for _, field := range stmt.Schema.Fields {
+			if field.DBName == "" || (field.Unique && !field.PrimaryKey && !field.IgnoreMigration) {
+				continue
+			}
+			name := m.DB.NamingStrategy.UniqueName(stmt.Table, field.DBName)
+			if _, ok := existing[name]; ok {
+				if err := m.DB.Exec(fmt.Sprintf("REMOVE INDEX IF EXISTS %s ON TABLE %s", quoteIdent(name), quoteIdent(stmt.Table))).Error; err != nil {
+					return err
+				}
+				delete(existing, name)
+			}
+		}
 	}
 	for _, idx := range m.schemaIndexes(stmt) {
 		if _, ok := existing[idx.Name]; ok {
@@ -958,4 +1028,72 @@ func inferEdgeEndpointTable(modelType reflect.Type, endpoint string) string {
 		return out[0].String()
 	}
 	return ""
+}
+
+// errViewJoin is returned by CreateView for a query with JOINs.
+var errViewJoin = errors.New("surrealdb: a view reads a single table (DEFINE TABLE ... AS SELECT ... FROM one table); JOINs cannot be expressed")
+
+// CreateView defines a SurrealDB table view, `DEFINE TABLE name AS <query>`:
+// a read-only table that SurrealDB fills from the query's table, including
+// the records that exist when it is defined, and keeps up to date as that
+// table changes. Replace overwrites an existing view. The query must read a
+// single table (WHERE, GROUP BY and computed fields are fine; JOINs, ORDER BY
+// and LIMIT are not) and CheckOption is not supported (views are read-only).
+func (m Migrator) CreateView(name string, option gorm.ViewOption) error {
+	if option.Query == nil {
+		return gorm.ErrSubQueryRequired
+	}
+	if option.CheckOption != "" {
+		return fmt.Errorf("create view %s: CheckOption is not supported: SurrealDB views are read-only", name)
+	}
+	if option.Query.Statement != nil && len(option.Query.Statement.Joins) > 0 {
+		return fmt.Errorf("create view %s: %w", name, errViewJoin)
+	}
+	var query strings.Builder
+	stmt := &gorm.Statement{DB: m.DB, Context: m.ctx()}
+	stmt.AddVar(&query, option.Query)
+	// The query's own table qualifiers (`users`.`deleted_at`) would be field
+	// paths in SurrealQL, as in any query the driver sends.
+	source := option.Query.Statement.Table
+	if source == "" && option.Query.Statement.Model != nil {
+		s := &gorm.Statement{DB: option.Query}
+		if err := s.Parse(option.Query.Statement.Model); err == nil {
+			source = s.Table
+		}
+	}
+	sql := "DEFINE TABLE "
+	if option.Replace {
+		sql += "OVERWRITE "
+	}
+	sql += quoteIdent(name) + " AS " + stripTablePrefix(query.String(), source)
+	return m.DB.Exec(m.DB.Dialector.Explain(sql, stmt.Vars...)).Error
+}
+
+// DropView removes a view created by CreateView (REMOVE TABLE). A missing
+// view is not an error; a table that is not a view is.
+func (m Migrator) DropView(name string) error {
+	existing, err := m.getExistingTables()
+	if err != nil {
+		return err
+	}
+	def, ok := existing[name]
+	if !ok {
+		return nil
+	}
+	if !isViewDefinition(def) {
+		return fmt.Errorf("drop view %s: %s is a table, not a view", name, name)
+	}
+	return m.DB.Exec("REMOVE TABLE IF EXISTS " + quoteIdent(name)).Error
+}
+
+// isViewDefinition reports whether a DEFINE TABLE statement defines a view
+// (DEFINE TABLE x ... AS SELECT ...).
+func isViewDefinition(def string) bool {
+	tokens := splitTopLevel(def)
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i] == "AS" && strings.EqualFold(tokens[i+1], "SELECT") {
+			return true
+		}
+	}
+	return false
 }

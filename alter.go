@@ -1,9 +1,14 @@
 package surrealdb
 
 import (
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/surrealdb/surrealdb.go/v2"
+	"gorm.io/gorm"
 )
 
 // ============================================================================
@@ -324,7 +329,173 @@ func (m Migrator) RemoveTableIndex(table, indexName string) error {
 	return m.DB.Exec(fmt.Sprintf("REMOVE INDEX IF EXISTS `%s` ON TABLE `%s`", indexName, table)).Error
 }
 
-// RenameTableTo renames a table.
-func (m Migrator) RenameTableTo(oldName, newName string) error {
-	return m.DB.Exec(fmt.Sprintf("ALTER TABLE `%s` RENAME TO `%s`", oldName, newName)).Error
+// RenameTable renames a table; each name is a table name or a model.
+// SurrealDB has no rename, so in one transaction the table, its fields,
+// indexes and events are defined under the new name, the records are copied
+// keeping their ids (`old:5` becomes `new:5`), and the old table is removed.
+// The id sequence of an auto-increment key continues where it was, and the
+// foreign key constraints of other tables that refer to the table follow it.
+// Views defined over the old table, live queries and changefeed history are
+// not moved. It fails when the new table already exists.
+func (m Migrator) RenameTable(oldName, newName interface{}) error {
+	oldTable, err := m.tableNameOf(oldName)
+	if err != nil {
+		return err
+	}
+	newTable, err := m.tableNameOf(newName)
+	if err != nil {
+		return err
+	}
+	if oldTable == newTable {
+		return nil
+	}
+	conn, err := m.conn()
+	if err != nil {
+		return err
+	}
+	type dbInfo struct {
+		Tables    map[string]string `json:"tables"`
+		Sequences map[string]string `json:"sequences"`
+	}
+	res, err := surrealdb.Query[dbInfo](m.ctx(), conn, "INFO FOR DB", nil)
+	if err != nil || res == nil || len(*res) == 0 {
+		return wrapError("query", "INFO FOR DB", err)
+	}
+	info := (*res)[0].Result
+	tableDef, ok := info.Tables[oldTable]
+	if !ok {
+		return fmt.Errorf("rename table %s: table does not exist", oldTable)
+	}
+	if _, ok := info.Tables[newTable]; ok {
+		return fmt.Errorf("rename table %s to %s: %s already exists", oldTable, newTable, newTable)
+	}
+	defs, err := m.tableDefs(oldTable)
+	if err != nil {
+		return err
+	}
+	fkEvents, err := m.foreignKeyEvents()
+	if err != nil {
+		return err
+	}
+
+	stmts := []string{retargetDefinition(tableDef, newTable)}
+	for _, name := range sortedKeys(defs.Fields) {
+		stmts = append(stmts, retargetDefinition(defs.Fields[name], newTable))
+	}
+	for _, name := range sortedKeys(defs.Indexes) {
+		stmts = append(stmts, retargetDefinition(defs.Indexes[name], newTable))
+	}
+	if !isViewDefinition(tableDef) {
+		insert := "INSERT"
+		if strings.Contains(tableDef, "TYPE RELATION") {
+			insert = "INSERT RELATION"
+		}
+		stmts = append(stmts, fmt.Sprintf("%s INTO %s (SELECT * FROM %s)", insert, quoteIdent(newTable), quoteIdent(oldTable)))
+	}
+	// Events after the copy, so that copying does not fire them.
+	for _, name := range sortedKeys(defs.Events) {
+		if parseForeignKeyEvent(defs.Events[name]) == nil {
+			stmts = append(stmts, retargetDefinition(defs.Events[name], newTable))
+		}
+	}
+	if oldSeq := sequenceName(oldTable); info.Sequences[oldSeq] != "" {
+		// Read outside the transaction: sequence::nextval inside one makes
+		// the COMMIT conflict with the sequence's own batch allocation.
+		next, err := surrealdb.Query[int64](m.ctx(), conn, fmt.Sprintf("RETURN sequence::nextval(%s)", surrealString(oldSeq)), nil)
+		if err != nil || next == nil || len(*next) == 0 {
+			return wrapError("query", "sequence::nextval", err)
+		}
+		stmts = append(stmts,
+			fmt.Sprintf("DEFINE SEQUENCE %s START %d", quoteIdent(sequenceName(newTable)), (*next)[0].Result),
+			fmt.Sprintf("REMOVE SEQUENCE %s", quoteIdent(oldSeq)))
+	}
+	stmts = append(stmts, "REMOVE TABLE "+quoteIdent(oldTable))
+	for _, ev := range fkEvents {
+		if ev.FK.Table != oldTable && ev.FK.RefTable != oldTable {
+			continue
+		}
+		fk := *ev.FK
+		if fk.Table == oldTable {
+			fk.Table = newTable
+		}
+		if fk.RefTable == oldTable {
+			fk.RefTable = newTable
+		}
+		if ev.Name == fk.Name {
+			stmts = append(stmts, fk.childEvent())
+		} else if def := fk.parentEvent(); def != "" {
+			stmts = append(stmts, def)
+		}
+	}
+	for _, s := range stmts {
+		if s == "" {
+			return fmt.Errorf("rename table %s: cannot read its definitions", oldTable)
+		}
+	}
+	if err := Transaction(m.DB, func(tx *Tx) error {
+		for _, s := range stmts {
+			tx.Exec(s, nil)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if d, ok := m.DB.Dialector.(*Dialector); ok {
+		if k, ok := d.keyTables.Load(oldTable); ok {
+			d.keyTables.Store(newTable, k)
+		}
+	}
+	return nil
+}
+
+// tableNameOf returns the table name of a model, or the name itself.
+func (m Migrator) tableNameOf(value interface{}) (string, error) {
+	if name, ok := value.(string); ok {
+		return name, nil
+	}
+	var table string
+	err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		table = stmt.Table
+		return nil
+	})
+	if err == nil && table == "" {
+		err = errors.New("no table name")
+	}
+	return table, err
+}
+
+// retargetDefinition rewrites a DEFINE TABLE / FIELD / INDEX / EVENT statement
+// from INFO FOR TABLE so that it defines the same thing on table. It returns ""
+// when the statement has an unexpected shape.
+func retargetDefinition(def, table string) string {
+	tokens := splitTopLevel(def)
+	if len(tokens) < 3 || tokens[0] != "DEFINE" {
+		return ""
+	}
+	if tokens[1] == "TABLE" {
+		tokens[2] = quoteIdent(table)
+		return strings.Join(tokens, " ")
+	}
+	for i := 3; i+1 < len(tokens); i++ {
+		if tokens[i] != "ON" {
+			continue
+		}
+		j := i + 1
+		if tokens[j] == "TABLE" && j+1 < len(tokens) {
+			j++
+		}
+		tokens[j] = quoteIdent(table)
+		return strings.Join(tokens, " ")
+	}
+	return ""
+}
+
+// sortedKeys returns the keys of m in order.
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

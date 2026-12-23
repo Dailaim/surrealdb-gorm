@@ -110,8 +110,13 @@ func TestUintIDSoftDeleteAndChainedUpdates(t *testing.T) {
 		t.Errorf("DeletedAt not set on the value: %+v", u.DeletedAt)
 	}
 	// Setting a nullable column to NULL on update works (option<int> takes NONE).
+	// The company must exist: company_id is a foreign key.
+	company := UICompany{Name: "c"}
+	if err := db.Create(&company).Error; err != nil {
+		t.Fatalf("create company: %v", err)
+	}
 	other := UIUser{Name: "nullable", CompanyID: new(uint)}
-	*other.CompanyID = 3
+	*other.CompanyID = uint(company.ID)
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatalf("create: %v", err)
 	}

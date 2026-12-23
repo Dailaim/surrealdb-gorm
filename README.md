@@ -157,6 +157,7 @@ case errors.Is(err, surrealdb.ErrTransactionConflict):
 | `surrealdb.ErrThrown` | a SurrealQL `THROW` ran (statement, `DEFINE FUNCTION` or `DEFINE EVENT`); the thrown text is in `err.Error()` | `An error occurred: ...` |
 | `surrealdb.ErrQueryTimeout` | the statement ran past its `TIMEOUT` (a `context` deadline is `context.DeadlineExceeded`) | `... because it exceeded the timeout: 50ms` |
 | `surrealdb.ErrTableNotFound` | read from a table that was never defined (SurrealDB 3+ errors instead of returning no rows) | `The table 'x' does not exist` |
+| `surrealdb.ErrForeignKeyViolation` (also `gorm.ErrForeignKeyViolated`) | foreign key refers to a missing row, or a `RESTRICT` row is still referenced | `foreign key constraint fk_... violated: ...` |
 | `gorm.ErrRecordNotFound` | `First`/`Take`/`Last` found no row | — |
 
 Table `PERMISSIONS` clauses never raise `ErrPermission`: SurrealDB silently filters the records instead.
@@ -576,7 +577,7 @@ m := surrealdb.MigratorOf(db)
 m.DropField("users", "legacy_column")
 m.RenameField("users", "old_name", "new_name")
 m.RemoveTableIndex("users", "idx_name")
-m.RenameTableTo("old_table", "new_table")
+m.RenameTable("old_table", "new_table") // copies records, keeps ids
 m.ChangeFieldType("users", "age", "int")
 m.MakeFieldReadonly("users", "email")
 m.AddFieldAssert("users", "name", "string::len($value) > 0")

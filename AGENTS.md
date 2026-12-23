@@ -203,7 +203,23 @@ Every public entry point takes `*gorm.DB`; the context comes from `db.WithContex
   numbers unquoted, strings quoted once, `now()`/`CURRENT_TIMESTAMP` → `time::now()`
 - SQL `type:` tags (`varchar(n)`, `bigint`, `timestamp`, ...) map to SurrealDB types (`datatype.go`)
 - `REFERENCE ON DELETE UNSET` for optional `record<T>`
-- `REFERENCE ON DELETE REJECT` for `NotNull` `record<T>`
+- `REFERENCE ON DELETE REJECT` for `NotNull` `record<T>` (a relationship's
+  `constraint:OnDelete:` wins)
+- String `size:` / `varchar(n)` → `ASSERT string::len($value ?? '') <= n`;
+  `ColumnTypes` parses it back as `Length()`
+
+### Constraints, views, rename (`constraint.go`, `migrator.go`, `alter.go`)
+
+- Foreign keys are events, named like GORM's constraints: `fk_<table>_<rel>`
+  on the child table THROWs when the referenced row is missing (→
+  `ErrForeignKeyViolation`); `<name>__parent` on the referenced table runs
+  OnDelete/OnUpdate actions (only defined when the tag has one). The spec is
+  JSON in the event COMMENT; `DropTable`/`RenameTable` use it to drop or
+  rewrite the events of other tables. Not ASSERT: v4 schema clauses must not
+  write, and events give one named object for Has/DropConstraint.
+- `CreateView` → `DEFINE TABLE v AS SELECT ...` (one table; JOINs refused).
+- `RenameTable` → one transaction: redefine + `INSERT INTO new (SELECT * FROM old)`
+  + `REMOVE TABLE old`; sequence restarts at the old one's next value.
 
 ### Index Definitions
 
@@ -395,7 +411,7 @@ m.SetTableSchemaFull("users")
 - `m.DropField(table, column)` — removes a field
 - `m.RenameField(table, old, new)` — renames a field
 - `m.RemoveTableIndex(table, name)` — drops an index
-- `m.RenameTableTo(old, new)` — renames a table
+- `m.RenameTable(old, new)` — renames a table (GORM Migrator method; redefines + copies records in one transaction, keeps ids and the id sequence)
 - Convenience wrappers for common operations
 
 ---
@@ -459,7 +475,7 @@ m.SetTableSchemaFull("users")
 | `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (CONCURRENTLY; HNSW vector; MTREE returns an error), GORM Migrator methods (`DropTable`, `GetTables`, `ColumnTypes`, columns, indexes) |
 | `migrator_info.go` / `datatype.go` | DEFAULT tag → SurrealQL, parsing `INFO FOR TABLE` definitions; SQL type names → SurrealDB types |
 | `define.go` | `DefineParam`/`Function`/`Sequence`/`User` + generic `Define`/`Remove` |
-| `alter.go` | `AlterTable`, `AlterField`, `DropField`, `RenameField` (recreate+copy), `RenameTableTo`, changefeed |
+| `alter.go` | `AlterTable`, `AlterField`, `DropField`, `RenameField` (recreate+copy), `RenameTable` (redefine+copy), changefeed |
 | `analyzer.go` | `DefineAnalyzer`, pre-built analyzer helpers |
 | `event.go` | `DefineEvent`, `RemoveEvent`, convenience helpers |
 | `live.go` | `Live`, `LiveQuery`, `LiveNotification`, `LiveAction`, `LiveOptions` |
@@ -572,6 +588,7 @@ against the message so it still maps to `ErrUniqueViolation`):
 | `ErrThrown` | kind `Thrown`; `An error occurred: ...` (also wrapped as `Error while processing event e: ...`) |
 | `ErrQueryTimeout` | kind `Query` + detail `TimedOut`; `... because it exceeded the timeout` |
 | `ErrTableNotFound` | kind `NotFound` + detail `Table`; `The table 'x' does not exist` |
+| `ErrForeignKeyViolation` | `foreign key constraint <name> violated: ` (THROWn by the migrator's foreign key events); also matches `gorm.ErrForeignKeyViolated` |
 
 The last three (`classifyLate`) are tried only when none of the first six
 match, so adding them changed no existing classification. Statement errors
