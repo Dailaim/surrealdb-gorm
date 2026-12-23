@@ -823,25 +823,18 @@ func joinColumns(cols []string) string {
 // A concurrent build returns at once; the migrator then polls INFO FOR INDEX for up to
 // indexBuildWait so that a build that fails (e.g. a UNIQUE index over
 // duplicate values) is reported and its definition removed. A build still
-// running after that finishes in the background; queries use the index once
-// it is ready and scan the table until then.
-// With wait false (an index on a table created by the same AutoMigrate, which
-// holds no records and so cannot fail to build) it returns without polling.
-func (m Migrator) execIndex(tableName, name, sql string, wait bool) error {
+// running after that finishes in the background.
+// It polls even on a new, empty table: on SurrealDB v4 a concurrent index is
+// not usable until its build reports ready, and an operator that requires the
+// index (full-text `@@`, kNN) fails with "There was no suitable index" when it
+// runs right after AutoMigrate. On an empty table the build is ready within
+// milliseconds. The wait flag is kept for callers; polling always happens.
+func (m Migrator) execIndex(tableName, name, sql string, _ bool) error {
 	if err := m.DB.Exec(sql + " CONCURRENTLY").Error; err != nil {
 		return fmt.Errorf("define index %s on %s: %w", name, tableName, err)
 	}
-	if !wait {
-		return nil
-	}
 	conn, err := m.conn()
 	if err != nil {
-		return nil
-	}
-	// An empty table cannot fail to build, so there is nothing to wait for.
-	if ids, err := surrealdb.Query[[]any](m.ctx(), conn,
-		fmt.Sprintf("SELECT VALUE id FROM `%s` LIMIT 1", tableName), nil); err == nil &&
-		ids != nil && len(*ids) > 0 && len((*ids)[0].Result) == 0 {
 		return nil
 	}
 	deadline := time.Now().Add(indexBuildWait)

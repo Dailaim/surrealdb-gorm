@@ -101,3 +101,52 @@ jobs:
       - name: Server logs
         if: failure()
         run: docker logs surrealdb 2>&1 | tail -n 200
+
+  # SurrealDB's cross-SDK conformance scenarios (surrealdb-protocol v0.15.0, the
+  # version surrealdb.go v2 pins) run through this driver's adapter in
+  # conformance/protocol. Pinned images, because expected_results.tsv is keyed by
+  # exact server version; fails only on outcomes worse than recorded there.
+  protocol:
+    name: surrealdb-protocol scenarios / ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: v3.3.2
+            caps: -e SURREAL_CAPS_ALLOW_ALL=true -e SURREAL_CAPS_ALLOW_EXPERIMENTAL=files
+          # SurrealDB 4 refuses to start with the `files` experimental flag.
+          - label: v4.0.2
+            caps: -e SURREAL_CAPS_ALLOW_ALL=true
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            go.sum
+            conformance/protocol/go.sum
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Start SurrealDB ${{ matrix.label }}
+        run: |
+          docker run -d --name surrealdb ${{ matrix.caps }} -p 8000:8000 "surrealdb/surrealdb:${{ matrix.label }}" start --user root --pass root memory
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/health > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          echo "SurrealDB did not become ready in time" >&2
+          docker logs surrealdb
+          exit 1
+
+      - name: Protocol scenarios (ws + http)
+        env:
+          SURREAL_URL: http://localhost:8000
+        run: ./conformance/protocol/run.sh ${{ matrix.label }}
+
+      - name: Server logs
+        if: failure()
+        run: docker logs surrealdb 2>&1 | tail -n 200
