@@ -143,13 +143,13 @@ const preparedConnPoolKey = "surrealdb:prepared_stmt_conn_pool"
 // unwrapPreparedStmt makes gorm's PrepareStmt mode (gorm.Config.PrepareStmt /
 // Session{PrepareStmt: true}) work with the driver.
 //
-// SurrealDB has no server-side prepared statements, and the driver's callbacks
-// send their statements through the SDK, recognising a transaction by its
-// connection type. PrepareStmt wraps the connection (*gorm.PreparedStmtDB, and
+// The driver's callbacks recognise a transaction by its connection type.
+// PrepareStmt wraps the connection (*gorm.PreparedStmtDB, and
 // *gorm.PreparedStmtTX inside a transaction), which would hide the open
 // transaction from them. So for the duration of each operation the wrapper is
-// replaced by the connection it wraps; PrepareStmt mode is accepted and
-// behaves exactly like normal mode (no statement cache is used).
+// replaced by the connection it wraps and kept in the statement's settings;
+// runStatement (prepared_stmt.go) runs the callbacks' SurrealQL through it, so
+// gorm's statement cache is used as with any SQL driver.
 func unwrapPreparedStmt(db *gorm.DB) {
 	orig := db.Statement.ConnPool
 	pool, unwrapped := orig, false

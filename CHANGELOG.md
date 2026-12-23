@@ -79,6 +79,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Savepoints / nested transactions:** the `Dialector` implements GORM's
+  `SavePoint`/`RollbackTo`, so nested `tx.Transaction(...)` and
+  `tx.SavePoint`/`tx.RollbackTo` work (they failed with "unsupported driver").
+  SurrealDB has no savepoints: each savepoint snapshots every table inside the
+  interactive transaction and `RollbackTo` writes the difference back in it
+  (deletes later records, restores changed/deleted ones and graph edges,
+  repeating until the state matches). A restore that fails cancels the whole
+  transaction, so its `Commit` fails instead of committing rolled-back writes.
+  New `Dialector.SavePointMaxRecords` (default `DefaultSavePointMaxRecords` =
+  10000; negative disables), `ErrSavePointTooLarge`, `ErrSavePointsDisabled`.
+  Schema changes are not rolled back.
+- **`PrepareStmt` uses GORM's statement cache:** in PrepareStmt mode the
+  SurrealQL the callbacks build runs through `*gorm.PreparedStmtDB` /
+  `*gorm.PreparedStmtTX` (a prepared statement is the cached text, run with its
+  parameters), so the cache fills and `PrepareStmtMaxSize`/`PrepareStmtTTL`/
+  `Close` apply. The transaction's `StmtContext` now binds a cached statement to
+  the transaction like `*sql.Tx.StmtContext` (it returned it unbound).
 - **CBOR conformance vectors:** the `types` package is checked against
   SurrealDB's cross-SDK vectors (surrealdb-protocol v0.15.0, the release the
   official Go SDK pins; vendored, Apache-2.0, under

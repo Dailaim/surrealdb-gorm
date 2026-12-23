@@ -34,15 +34,7 @@ func txFromStatement(db *gorm.DB) (*surrealTx, bool) {
 // bulk inserts, soft-deletes) participates in db.Transaction(...) and gets
 // read-your-own-writes, instead of silently escaping to the shared connection.
 func execTxQuery(db *gorm.DB, d *Dialector, sql string, params map[string]interface{}) (*[]surrealdb.QueryResult[interface{}], error) {
-	var (
-		res *[]surrealdb.QueryResult[interface{}]
-		err error
-	)
-	if txConn, ok := txFromStatement(db); ok {
-		res, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
-	} else {
-		res, err = surrealdb.Query[interface{}](db.Statement.Context, d.Conn, sql, params)
-	}
+	res, err := runStatement(db, d, sql, params)
 	return res, wrapError("query", sql, err)
 }
 
@@ -443,13 +435,7 @@ func executeSQL(db *gorm.DB) {
 	// If we're inside a GORM transaction, db.Statement.ConnPool is a *surrealTx.
 	// Route the query through the SDK transaction so every statement (read or
 	// write) participates in the same open transaction — giving read-your-own-writes.
-	var results *[]surrealdb.QueryResult[interface{}]
-	var err error
-	if txConn, ok := db.Statement.ConnPool.(*surrealTx); ok {
-		results, err = surrealdb.Query[interface{}](db.Statement.Context, txConn.SDKTx(), sql, params)
-	} else {
-		results, err = surrealdb.Query[interface{}](db.Statement.Context, dialector.Conn, sql, params)
-	}
+	results, err := runStatement(db, dialector, sql, params)
 	if err != nil {
 		db.AddError(&Error{Op: "query", Query: sql, Err: err})
 		return

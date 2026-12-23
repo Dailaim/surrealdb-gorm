@@ -123,7 +123,12 @@ func (s *sdStmt) Close() error { return nil }
 // NumInput returns -1: database/sql does not check the argument count.
 func (s *sdStmt) NumInput() int { return -1 }
 
+// ctx routes an execution: to the transaction carried by the execution's
+// context, else to the one the statement was prepared in, if any.
 func (s *sdStmt) ctx(ctx context.Context) context.Context {
+	if tx, ok := ctx.Value(sdkTxCtxKey{}).(*surrealdb.Transaction); ok && tx != nil {
+		return ctx
+	}
 	if s.tx != nil {
 		return withSDKTx(ctx, s.tx)
 	}
@@ -199,9 +204,25 @@ func (c *sdConn) run(ctx context.Context, query string, params map[string]interf
 	return surrealdb.Query[interface{}](ctx, c.dialector.Conn, query, params)
 }
 
+// runDirect runs a statement built by a driver callback (see runStatement):
+// the query is already final SurrealQL and the arguments are named SDK
+// values, so both are sent unchanged, and the full results go to sink.
+func (c *sdConn) runDirect(ctx context.Context, sink *directResults, query string, args []driver.NamedValue) error {
+	params := make(map[string]interface{}, len(args))
+	for _, a := range args {
+		params[a.Name] = a.Value
+	}
+	results, err := c.run(ctx, query, params)
+	sink.res = results
+	return err
+}
+
 func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
+	}
+	if sink, ok := directResultsOf(ctx); ok {
+		return newRows(nil), c.runDirect(ctx, sink, query, args)
 	}
 	params := c.params(args)
 	query = rewriteSQLText(query, params)
@@ -224,6 +245,9 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if c.dialector == nil || c.dialector.Conn == nil {
 		return nil, fmt.Errorf("surrealdb: connection not initialized")
+	}
+	if sink, ok := directResultsOf(ctx); ok {
+		return driverResult{}, c.runDirect(ctx, sink, query, args)
 	}
 	params := c.params(args)
 	query = rewriteSQLText(query, params)
