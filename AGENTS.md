@@ -46,8 +46,8 @@ converts (recursively, through maps and slices) every custom type to its SDK-nat
 | Custom Type | SDK CBOR Type | Pointer? |
 |-------------|---------------|----------|
 | `types.DateTime` | `*models.CustomDateTime` | Yes (pointer receiver on MarshalCBOR) |
-| `types.Duration` | `*models.CustomDuration` | Yes |
-| `types.Decimal` | `*models.Decimal` | Yes |
+| `types.Duration` | *(none — `durationWire` emits canonical tag 14 `[]`/`[s]`/`[s, ns]`)* | value receiver `MarshalCBOR` |
+| `types.Decimal` | `models.DecimalString` (tag 10) | No |
 | `types.UUID` | `models.UUID` | No (value receiver) |
 | `types.GeometryPoint` | `*models.GeometryPoint` | Yes |
 | `types.GeometryLineString` | `*models.GeometryLine` | Yes |
@@ -58,6 +58,12 @@ converts (recursively, through maps and slices) every custom type to its SDK-nat
 | `types.GeometryCollection` | `*models.GeometryCollection` | Yes |
 | `[]byte` (Bytes) | `models.Bytes` | No (value) |
 | `types.File` | *(none — emits CBOR tag 55 `[bucket, key]` directly)* | value receiver `MarshalCBOR` |
+
+Values SurrealDB cannot hold (negative durations, datetimes outside chrono's
+range, decimals past 96 bits / 28 fractional digits, malformed UUIDs and
+geometries, non-key record id keys, non-string map keys) become a
+`refusedValue` (types/wire.go) whose `MarshalCBOR` fails, so the query errors
+instead of writing another value.
 
 ### RecordID Parsing
 
@@ -353,6 +359,18 @@ m.SetTableSchemaFull("users")
   (`SURREALDB_RECONNECT_TEST`, restart/pause the server mid-run) and
   `TestFileType` (`SURREALDB_FILES_TEST`; files are stable on 4.x, 3.x needs
   `--allow-experimental files`)
+- CBOR conformance: `types/protocol_vectors_test.go` (write: `ToSDKValue` +
+  SDK codec must give the server's bytes, or the same value with another float
+  width / map order; read: JSON round trip and `Scan`; every `reject` vector
+  must be unwritable, checked with `cborvectors.ValidateWire`),
+  `protocol_vectors_internal_test.go` (database/sql rows and `Pluck`) and
+  `test/protocol_vectors_live_test.go` (GORM round trip, server-side `=` with
+  the vector's SurrealQL). The vectors are surrealdb-protocol v0.15.0 (the
+  release surrealdb.go v2.0.1 pins), vendored under
+  `internal/cborvectors/testdata`; set `SURREALDB_PROTOCOL_DIR` to a checkout
+  to try another release (the tests skip when no vectors are found). Checks the
+  driver cannot pass are listed with their reason in `knownGaps` /
+  `protocolReadGaps` / `liveVectorGaps`; one that starts passing fails the test.
 
 ### Known Test Workarounds
 

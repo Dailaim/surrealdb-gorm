@@ -59,8 +59,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Errors from `Create`/`CreateInBatches`, `CreateMany`, `Delete`, transaction
   `Commit` and `surrealdb.Transaction` are now `*surrealdb.Error` (were the raw
   SDK error or a `fmt` wrap), so their text is prefixed `surrealdb <op>: `.
+- **`types.UUID` is written as a native SurrealDB `uuid` (CBOR tag 37) and its
+  `GormDataType` is `uuid`** (was a plain string, despite the docs). Existing
+  `string` fields holding UUID text need `ALTER FIELD ... TYPE uuid` (or keep a
+  `string` Go field). An empty `UUID` is NULL; malformed text fails the query.
+- **`ToSDKValue` refuses values SurrealDB cannot hold** instead of sending
+  them: a negative `types.Duration`, a datetime outside years -262143..262142, a
+  `types.Decimal` beyond SurrealDB's 96-bit decimal (more than 28 fractional
+  digits or a mantissa past 2^96-1, which the server rounds silently), a
+  malformed `types.UUID`, a geometry with a position that is not `[x, y]` or a
+  polygon without rings, a record id key that is not a key type (NONE, bool,
+  float, decimal, an integer past int64), and a map with non-string keys. The
+  query then fails with a `surrealdb: ...` encoding error.
+- `types.Decimal.Value()` returns `"0"` for zero (was NULL).
+- `types.DateTime`'s JSON and `Value()` text is the UTC instant with up to
+  nanosecond precision (`2024-02-29T12:34:56.123456789Z`; whole milliseconds
+  still print as `.000Z`). It was cut to milliseconds and printed a non-UTC
+  time's wall clock with a `Z`.
 
 ### Added
+
+- **CBOR conformance vectors:** the `types` package is checked against
+  SurrealDB's cross-SDK vectors (surrealdb-protocol v0.15.0, the release the
+  official Go SDK pins; vendored, Apache-2.0, under
+  `internal/cborvectors/testdata`): every value with a driver type is written
+  through `ToSDKValue` and must match the server's bytes, decoded and read back
+  through the executor's JSON path, `Scan`, database/sql rows and `Pluck`, and
+  every `reject` vector must be impossible to write. `TestProtocolVectorsLive`
+  round-trips the same values through GORM on a live server.
+- `types.ParseRecordID` parses array, object and uuid ids (`t:[1, 'a']`,
+  `t:{ a: 1 }`, `t:u'…'`) with SurrealQL string escapes, so everything
+  `RecordID.String()` prints parses back.
 
 - `MigratorOf(db)` returns the driver's `Migrator` with all SurrealDB helpers
   (DefineEvent, AlterField, DefineBucket, analyzers, ...), replacing
@@ -106,6 +135,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Found by the CBOR conformance vectors** (each with a regression test in
+  `types/protocol_fixes_test.go`):
+  - a `types.RecordID` read through a query (JSON round trip) turned integer
+    keys into floats: `person:1` came back as `person:1f`, another record;
+  - `types.Duration` is written in SurrealDB's canonical form (`14([])` for
+    zero, `14([s])` for whole seconds); a zero duration read back failed
+    (`{"Duration":0}`), and long ones lost nanoseconds through a float64.
+    SurrealQL duration text (`1d2h`, `1w`) now scans;
+  - record id keys holding driver types are converted (a `types.UUID` key was
+    sent as an object `{String: …}`, i.e. another record);
+  - database/sql rows (`db.Raw(...).Rows()`, `ScanRows`) carry SDK values as
+    JSON: `Duration`, `Decimal`, `UUID`, `Regex` and `File` now scan them, and
+    `RecordID` scans array, object and uuid ids;
+  - `GeometryCollection` read through a query kept its lines as raw JSON;
+  - `DeletedAt.Scan` failed on the SDK's datetime and NONE values, and
+    `Regex.Scan` on cbor.2's regex (`models.Regex`).
 - **`AutoMigrate` stalled for 30 s per index on SurrealDB 4.0.** A blocking
   `DEFINE INDEX` on 4.0 waits for every transaction still open on the server
   (any session, even read-only), so one long or abandoned transaction made each

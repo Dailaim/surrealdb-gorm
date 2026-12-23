@@ -147,6 +147,11 @@ func (f *File) Scan(value interface{}) error {
 	case string:
 		return f.parseString(v)
 	case []byte:
+		// database/sql rows carry the SDK's models.File as its JSON
+		// ({"Bucket":...,"Key":...}); other bytes are the "bucket:/key" text.
+		if t := strings.TrimSpace(string(v)); t != "" && (t[0] == '{' || t[0] == '[' || t[0] == '"') {
+			return f.UnmarshalJSON(v)
+		}
 		return f.parseString(string(v))
 	case File:
 		*f = v

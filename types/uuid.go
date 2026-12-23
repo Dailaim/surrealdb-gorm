@@ -4,9 +4,14 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
-// UUID is a string wrapper representing a SurrealDB UUID.
+// UUID is a SurrealDB uuid, held as its text ("0189e0a5-1c3d-7abc-8def-0123456789ab").
+// It is written as a native SurrealDB uuid (CBOR tag 37), so a UUID field is a
+// `uuid` field and compares equal to rand::uuid() values; an empty UUID is NULL
+// and malformed text is refused when the query is sent.
 type UUID struct {
 	String string
 }
@@ -15,7 +20,8 @@ func NewUUID(v string) UUID {
 	return UUID{String: v}
 }
 
-func (UUID) GormDataType() string { return "string" }
+// GormDataType returns "uuid".
+func (UUID) GormDataType() string { return "uuid" }
 
 func (u UUID) MarshalJSON() ([]byte, error) {
 	return json.Marshal(u.String)
@@ -38,7 +44,19 @@ func (u *UUID) Scan(value interface{}) error {
 	case string:
 		u.String = v
 	case []byte:
-		u.String = string(v)
+		// A JSON-encoded string, as database/sql rows carry the SDK's uuid.
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			u.String = s
+		} else {
+			u.String = string(v)
+		}
+	case models.UUID:
+		u.String = v.String()
+	case *models.UUID:
+		if v != nil {
+			u.String = v.String()
+		}
 	default:
 		u.String = fmt.Sprintf("%v", v)
 	}

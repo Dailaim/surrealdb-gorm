@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
 )
 
 // Regex represents a SurrealDB regular expression.
@@ -41,7 +43,21 @@ func (r *Regex) Scan(value interface{}) error {
 	case string:
 		return r.parse(v)
 	case []byte:
+		// A JSON-encoded string, as database/sql rows may carry it.
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			return r.parse(s)
+		}
 		return r.parse(string(v))
+	case models.Regex:
+		// cbor.2 sends SurrealDB regexes as tag 193, which the SDK decodes to models.Regex.
+		r.Pattern, r.Flags = v.Pattern, ""
+		return nil
+	case *models.Regex:
+		if v != nil {
+			r.Pattern, r.Flags = v.Pattern, ""
+		}
+		return nil
 	default:
 		return fmt.Errorf("cannot scan %T into Regex", value)
 	}

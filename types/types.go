@@ -1,11 +1,16 @@
 package types
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/surrealdb/surrealdb.go/v2/pkg/models"
@@ -21,10 +26,10 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 }
 
 func (d *Duration) UnmarshalJSON(b []byte) error {
-	// 1. Try as plain string (e.g. "1h30m")
+	// 1. Try as plain string (e.g. "1h30m", or SurrealQL's "1d2h")
 	var s string
 	if err := json.Unmarshal(b, &s); err == nil {
-		parsed, err := time.ParseDuration(s)
+		parsed, err := parseDurationText(s)
 		if err != nil {
 			return err
 		}
@@ -32,23 +37,88 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 
-	// 2. Try as plain number (nanoseconds)
-	var n float64
+	// 2. Try as plain number (nanoseconds). Integers are read exactly: a
+	// float64 loses nanoseconds past 2^53 ns (about 104 days).
+	var n json.Number
 	if err := json.Unmarshal(b, &n); err == nil {
-		d.Duration = time.Duration(n)
-		return nil
+		return d.setNanos(n)
 	}
 
-	// 3. Try as SDK CustomDuration object: {"Duration":5400000000000}
+	// 3. Try as SDK CustomDuration object: {"Duration":5400000000000}. A zero
+	// duration is {"Duration":0}.
 	var obj struct {
-		Duration float64 `json:"Duration"`
+		Duration *json.Number `json:"Duration"`
 	}
-	if err := json.Unmarshal(b, &obj); err == nil && obj.Duration != 0 {
-		d.Duration = time.Duration(obj.Duration)
-		return nil
+	if err := json.Unmarshal(b, &obj); err == nil && obj.Duration != nil {
+		return d.setNanos(*obj.Duration)
 	}
 
 	return errors.New("invalid duration format")
+}
+
+func (d *Duration) setNanos(n json.Number) error {
+	if i, err := n.Int64(); err == nil {
+		d.Duration = time.Duration(i)
+		return nil
+	}
+	f, err := n.Float64()
+	if err != nil || f > math.MaxInt64 || f < math.MinInt64 {
+		return fmt.Errorf("invalid duration %s", n)
+	}
+	d.Duration = time.Duration(f)
+	return nil
+}
+
+// parseDurationText parses Go's duration text ("1h30m0s") and SurrealQL's,
+// which adds the units d, w and y ("1d2h", "1w").
+func parseDurationText(s string) (time.Duration, error) {
+	if parsed, err := time.ParseDuration(s); err == nil {
+		return parsed, nil
+	}
+	units := []struct {
+		name string
+		size time.Duration
+	}{
+		{"ns", time.Nanosecond}, {"us", time.Microsecond}, {"µs", time.Microsecond},
+		{"ms", time.Millisecond}, {"s", time.Second}, {"m", time.Minute}, {"h", time.Hour},
+		{"d", 24 * time.Hour}, {"w", 7 * 24 * time.Hour}, {"y", 365 * 24 * time.Hour},
+	}
+	rest := s
+	var total time.Duration
+	for rest != "" {
+		i := 0
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == 0 {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		n, err := strconv.ParseInt(rest[:i], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q: %w", s, err)
+		}
+		rest = rest[i:]
+		matched := false
+		// The two-letter units come first, so "ms" is not read as "m".
+		for _, unit := range units {
+			if strings.HasPrefix(rest, unit.name) {
+				if n > int64(math.MaxInt64/unit.size) || total > math.MaxInt64-time.Duration(n)*unit.size {
+					return 0, fmt.Errorf("duration %q overflows", s)
+				}
+				total += time.Duration(n) * unit.size
+				rest = rest[len(unit.name):]
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+	}
+	if s == "" {
+		return 0, fmt.Errorf("invalid duration %q", s)
+	}
+	return total, nil
 }
 
 // Value implements driver.Valuer
@@ -63,12 +133,16 @@ func (d *Duration) Scan(value interface{}) error {
 	}
 	switch v := value.(type) {
 	case string:
-		parsed, err := time.ParseDuration(v)
+		parsed, err := parseDurationText(v)
 		if err != nil {
 			return err
 		}
 		d.Duration = parsed
 		return nil
+	case []byte:
+		// database/sql rows carry SDK values as JSON (see the root package's
+		// toDriverValue): {"Duration":n}, a number or a string.
+		return d.UnmarshalJSON(v)
 	case int64:
 		d.Duration = time.Duration(v)
 		return nil
@@ -85,7 +159,7 @@ func (d *Duration) Scan(value interface{}) error {
 		d.Duration = v.Duration
 		return nil
 	case models.CustomDurationString:
-		parsed, err := time.ParseDuration(string(v))
+		parsed, err := parseDurationText(string(v))
 		if err != nil {
 			return err
 		}
@@ -521,35 +595,108 @@ func (g *GeometryCollection) UnmarshalJSON(d []byte) error {
 		}
 		geoms := make([]interface{}, len(raw))
 		for i, item := range raw {
-			// Try Point first (SDK object)
-			var p struct {
-				Longitude float64 `json:"Longitude"`
-				Latitude  float64 `json:"Latitude"`
+			geom, err := geometryFromJSON(item)
+			if err != nil {
+				return err
 			}
-			if err := json.Unmarshal(item, &p); err == nil {
-				geoms[i] = NewGeometryPoint(p.Longitude, p.Latitude)
-				continue
-			}
-			// Try array (Line, Polygon, etc.)
-			var arr []json.RawMessage
-			if err := json.Unmarshal(item, &arr); err == nil {
-				geoms[i] = item
-			}
+			geoms[i] = geom
 		}
 		*g = GeometryCollection{Type: "GeometryCollection", Geometries: geoms}
 		return nil
 	}
-	// Post-process: convert tuple arrays inside geometries to GeometryPoint
+	// Post-process: turn the members (GeoJSON objects or [x, y] tuples) into
+	// the driver's geometry types.
 	for i, geom := range g.Geometries {
-		if arr, ok := geom.([]interface{}); ok && len(arr) == 2 {
-			if lon, ok1 := arr[0].(float64); ok1 {
-				if lat, ok2 := arr[1].(float64); ok2 {
-					g.Geometries[i] = NewGeometryPoint(lon, lat)
-				}
-			}
+		b, err := json.Marshal(geom)
+		if err != nil {
+			return err
 		}
+		typed, err := geometryFromJSON(b)
+		if err != nil {
+			return err
+		}
+		g.Geometries[i] = typed
 	}
 	return nil
+}
+
+// geometryFromJSON reads one member of a geometry collection: a GeoJSON
+// geometry, an [x, y] tuple, or the JSON of the SDK's models (a point is
+// {"Longitude":x,"Latitude":y}, a line an array of points, and so on).
+// The SDK forms of a line and a multipoint (and of a polygon and a
+// multiline) look the same in JSON; they read as a line (and a polygon).
+func geometryFromJSON(item []byte) (interface{}, error) {
+	var head struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(item, &head) == nil && head.Type != "" {
+		var dst interface{}
+		switch head.Type {
+		case "Point":
+			dst = &GeometryPoint{}
+		case "LineString":
+			dst = &GeometryLineString{}
+		case "Polygon":
+			dst = &GeometryPolygon{}
+		case "MultiPoint":
+			dst = &GeometryMultiPoint{}
+		case "MultiLineString":
+			dst = &GeometryMultiLineString{}
+		case "MultiPolygon":
+			dst = &GeometryMultiPolygon{}
+		case "GeometryCollection":
+			dst = &GeometryCollection{}
+		default:
+			return nil, fmt.Errorf("unknown geometry type %q", head.Type)
+		}
+		if err := json.Unmarshal(item, dst); err != nil {
+			return nil, err
+		}
+		return reflect.ValueOf(dst).Elem().Interface(), nil
+	}
+	var p GeometryPoint
+	if bytes.HasPrefix(bytes.TrimSpace(item), []byte("{")) {
+		if err := p.UnmarshalJSON(item); err != nil {
+			return nil, err
+		}
+		return p, nil
+	}
+	var tuple []float64
+	if json.Unmarshal(item, &tuple) == nil && len(tuple) == 2 {
+		return NewGeometryPoint(tuple[0], tuple[1]), nil
+	}
+	switch jsonArrayDepth(item) {
+	case 1:
+		var line GeometryLineString
+		err := line.UnmarshalJSON(item)
+		return line, err
+	case 2:
+		var poly GeometryPolygon
+		err := poly.UnmarshalJSON(item)
+		return poly, err
+	case 3:
+		var mp GeometryMultiPolygon
+		err := mp.UnmarshalJSON(item)
+		return mp, err
+	}
+	return nil, fmt.Errorf("cannot read geometry %s", item)
+}
+
+// jsonArrayDepth counts the '[' before the first '{' of a JSON value.
+func jsonArrayDepth(b []byte) int {
+	depth := 0
+	for _, c := range b {
+		switch c {
+		case '[':
+			depth++
+		case '{':
+			return depth
+		case ' ', '\t', '\n', '\r':
+		default:
+			return 0
+		}
+	}
+	return 0
 }
 func (g *GeometryCollection) Scan(v interface{}) error {
 	switch val := v.(type) {
