@@ -86,6 +86,9 @@ func (m Migrator) AutoMigrate(dst ...interface{}) error {
 					d.RegisterEdgeTable(tableName)
 				}
 			}
+			if d, ok := m.DB.Dialector.(*Dialector); ok {
+				d.noteSchema(stmt.Schema, tableName)
+			}
 
 			_, exists := existingTables[tableName]
 			if !exists {
@@ -102,6 +105,12 @@ func (m Migrator) AutoMigrate(dst ...interface{}) error {
 			}
 			if err := m.defineIndexes(stmt, exists); err != nil {
 				return err
+			}
+			// gorm.Model / integer auto-increment key: the id sequence.
+			if autoIncrementField(stmt.Schema) != nil {
+				if err := m.DB.Exec(fmt.Sprintf("DEFINE SEQUENCE IF NOT EXISTS %s START 1", quoteIdent(sequenceName(tableName)))).Error; err != nil {
+					return err
+				}
 			}
 			// For existing tables, clean up fields that no longer exist in the model.
 			if exists {
@@ -156,14 +165,20 @@ func (m Migrator) GetTables() ([]string, error) {
 }
 
 // DropTable removes the tables for the given models or table names, with all
-// their records, fields and indexes (REMOVE TABLE IF EXISTS). Missing tables
-// are not an error.
+// their records, fields and indexes (REMOVE TABLE IF EXISTS), and the id
+// sequence of a model with an integer auto-increment key (or of a table given
+// by name), so its ids start at 1 again. Missing tables are not an error.
 func (m Migrator) DropTable(values ...interface{}) error {
 	values = m.ReorderModels(values, false)
 	for i := len(values) - 1; i >= 0; i-- {
 		if err := m.RunWithValue(values[i], func(stmt *gorm.Statement) error {
 			if stmt.Table == "" {
 				return errors.New("DropTable: no table name")
+			}
+			if stmt.Schema == nil || autoIncrementField(stmt.Schema) != nil {
+				if err := m.DB.Exec(fmt.Sprintf("REMOVE SEQUENCE IF EXISTS %s", quoteIdent(sequenceName(stmt.Table)))).Error; err != nil {
+					return err
+				}
 			}
 			return m.DB.Exec(fmt.Sprintf("REMOVE TABLE IF EXISTS `%s`", stmt.Table)).Error
 		}); err != nil {

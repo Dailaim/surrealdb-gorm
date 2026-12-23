@@ -185,6 +185,50 @@ type Product struct {
 }
 ```
 
+### gorm.Model works as-is
+
+Models with GORM's integer auto-increment primary key — `gorm.Model`
+(`ID uint`), or any `ID uint|int|int64` primary key — work unchanged, next to
+`BaseModel` models:
+
+```go
+type User struct {
+    gorm.Model           // ID uint, CreatedAt, UpdatedAt, DeletedAt
+    Name      string
+    CompanyID *uint
+    Company   *Company   // belongs-to
+    Pets      []Pet      // has-many (Pet.UserID uint)
+    Languages []Language `gorm:"many2many:user_languages"`
+}
+
+db.AutoMigrate(&User{}, &Pet{}, &Company{}, &Language{})
+u := User{Name: "Ann", Pets: []Pet{{Name: "Rex"}}}
+db.Create(&u)                                  // u.ID == 1, the pet is saved too
+db.First(&u, 1)                                // or Where("id = ?", 1), Find(&us, []int{1, 2})
+db.Preload("Pets").Preload("Company").Find(&us)
+db.Delete(&User{}, 1)
+```
+
+- The record id **is** the integer: `users:1`. Reads give back `1`, and `id`
+  conditions against plain integers (`First(&u, 5)`, `Where("id IN ?", ids)`,
+  `Where(&User{Model: gorm.Model{ID: 5}})`, `Delete(&User{}, 5)`) are matched to
+  the record ids. `Order("id")` is numeric; `Select("max(id)")` works.
+- Ids come from a SurrealDB sequence per table, `<table>_id_seq`
+  (`DEFINE SEQUENCE`, created by `AutoMigrate` or by the first create),
+  allocated in the same statement as the INSERT: one round trip for any batch,
+  inside transactions too. Explicit ids are kept, and the sequence skips ids
+  that are already taken (no later collision, as with MySQL). Like any
+  sequence, ids are not reused after a rollback, so there can be gaps.
+  `DropTable` removes the sequence.
+- Foreign keys stay plain integers (`user_id = 1`). Associations are saved on
+  Create/Save (in one transaction unless `SkipDefaultTransaction`), and
+  `Preload` / `Association(...)` work for belongs-to, has-one, has-many,
+  polymorphic and many2many join tables, with integer and RecordID keys.
+
+Use `models.BaseModel` for SurrealDB-native ids (random `users:8tc3a1x7…`,
+record links, graph edges); use `gorm.Model` for portable GORM code and
+integer ids.
+
 ### Schema Modes
 
 By default tables are `SCHEMALESS`. Implement `SchemaFull()` to opt into `SCHEMAFULL`:

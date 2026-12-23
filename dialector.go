@@ -31,6 +31,7 @@ type Dialector struct {
 	sqlDB             *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
 	edgeTables        sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
 	openTxs           sync.Map // set of *surrealdb.Transaction begun by BeginTx and not yet finished
+	keyTables         sync.Map // map[string]keyKind — how each table seen through a model is keyed (autoincrement.go)
 }
 
 // cancelOpenTxs rolls back every interactive transaction still open on the
@@ -144,9 +145,10 @@ func (dialector *Dialector) Initialize(db *gorm.DB) (err error) {
 		dialector.sqlDB = sql.OpenDB(&sdConnector{dialector: dialector})
 	}
 
-	// Disable GORM's implicit per-statement transaction wrapping.
-	db.Config.SkipDefaultTransaction = true
-
+	// GORM's default transaction is kept for what needs it (a create, update
+	// or delete that also writes associations, CreateInBatches); a single
+	// statement does not get one (see beginAssociationTx). SkipDefaultTransaction
+	// turns it off completely, as in GORM.
 	registerCallbacks(db)
 	return nil
 }
@@ -179,6 +181,12 @@ func (dialector *Dialector) DataTypeOf(field *schema.Field) string {
 	case schema.Bool:
 		return "bool"
 	case schema.Int, schema.Uint:
+		if field.IndirectFieldType.Kind() == reflect.String {
+			// A string foreign key that GORM types after the integer key it
+			// references (polymorphic owner_id): SurrealDB stores the Go
+			// value as is, so the field is a string.
+			return "string"
+		}
 		return "int"
 	case schema.Float:
 		return "float"
@@ -334,7 +342,16 @@ func inferRecordTable(field *schema.Field) string {
 			return rel.FieldSchema.Table
 		}
 		for _, ref := range rel.References {
-			if ref.ForeignKey == field && rel.FieldSchema != nil {
+			if ref.ForeignKey != field {
+				continue
+			}
+			// The table of the referenced primary key: the related model for a
+			// belongs-to, the owner for the has-one/has-many back-reference
+			// GORM registers on the child schema (`_Owner_Children`).
+			if ref.PrimaryKey != nil && ref.PrimaryKey.Schema != nil {
+				return ref.PrimaryKey.Schema.Table
+			}
+			if rel.FieldSchema != nil {
 				return rel.FieldSchema.Table
 			}
 		}

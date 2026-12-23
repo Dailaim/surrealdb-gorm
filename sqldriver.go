@@ -214,7 +214,9 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 	if res.Status != "OK" {
 		return nil, newStatusError("query", query, res.Status, res.Result)
 	}
-	return newRowsFor(query, res.Result), nil
+	// users:5 → 5 for tables keyed by a plain value (autoincrement.go), so
+	// the id scans into a uint / string field.
+	return newRowsFor(query, c.dialector.unwrapRecordKeys(res.Result, keyUnknown)), nil
 }
 
 func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {

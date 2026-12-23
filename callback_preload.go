@@ -26,7 +26,27 @@ func handlePreloadAsFetch(db *gorm.DB) {
 	var fetchFields []string
 	var graphFields []string
 
-	for _, name := range expandPreloadNames(db.Statement.Schema, db.Statement.Preloads) {
+	// GORM relationships (belongs-to, has-one, has-many, many2many with a
+	// join table) are preloaded by GORM's own preloader (gorm:preload), which
+	// queries the related table by foreign key: `WHERE user_id IN (...)`,
+	// `WHERE id IN (...)` (mapped to record ids, see mapKeyComparisons). That
+	// works for integer and RecordID keys alike. What is left — record-link
+	// fields (types.Link / SliceLink) and many2many through an edge table — is
+	// done natively below.
+	native := map[string][]interface{}{}
+	var fetchNames []string
+	for key, args := range db.Statement.Preloads {
+		for _, name := range expandPreloadNames(db.Statement.Schema, map[string][]interface{}{key: nil}) {
+			if dialector != nil && isForeignKeyPreload(dialector, db.Statement.Schema, name) {
+				native[name] = args
+			} else {
+				fetchNames = append(fetchNames, name)
+			}
+		}
+	}
+	sort.Strings(fetchNames)
+
+	for _, name := range fetchNames {
 		// Check if this is a many2many whose join table is an edge table.
 		if dialector != nil && db.Statement.Schema != nil {
 			if rel, ok := db.Statement.Schema.Relationships.Relations[name]; ok {
@@ -117,7 +137,34 @@ func handlePreloadAsFetch(db *gorm.DB) {
 	if len(graphFields) > 0 {
 		db.Statement.AddClause(clauses.GraphSelect{Fields: graphFields})
 	}
-	db.Statement.Preloads = nil
+	if len(native) == 0 {
+		native = nil
+	}
+	db.Statement.Preloads = native
+}
+
+// isForeignKeyPreload reports whether the preload path name starts with a
+// GORM relationship that GORM's preloader handles by foreign key, i.e. any
+// relationship except a many2many whose join table is an edge table.
+// Relationships of embedded structs ("Address.Country") count too.
+func isForeignKeyPreload(d *Dialector, sch *schema.Schema, name string) bool {
+	if sch == nil {
+		return false
+	}
+	first := strings.SplitN(name, ".", 2)[0]
+	rel, ok := sch.Relationships.Relations[first]
+	if !ok {
+		if _, embedded := sch.Relationships.EmbeddedRelations[first]; embedded {
+			return true
+		}
+		return false
+	}
+	if rel.Type == schema.Many2Many && rel.JoinTable != nil {
+		if _, isEdge := d.FindEdgeTable(rel.JoinTable.Table); isEdge {
+			return false
+		}
+	}
+	return len(rel.References) > 0
 }
 
 // expandPreloadNames returns the preload paths with GORM's

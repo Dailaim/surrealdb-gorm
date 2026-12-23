@@ -24,6 +24,7 @@ The v1 path `github.com/dailaim/surrealdb-gorm` (without `/v2`) is the old API; 
 - Connect: `db, err := gorm.Open(surrealdb.Open("ws://localhost:8000/rpc?namespace=app&database=app&username=root&password=root"), &gorm.Config{})`. Without credentials in a URL: `surrealdb.New(surrealdb.Config{Endpoint, Namespace, Database, Username, Password})`. Namespace/database are created if missing.
 - Context: `db.WithContext(ctx)`. Every helper takes a `*gorm.DB`; none takes a `context.Context`.
 - Model: embed `models.BaseModel` (ID `*types.RecordID`, CreatedAt, UpdatedAt, soft-delete DeletedAt). SCHEMAFULL table: add `func (T) SchemaFull() bool { return true }`. Schema: `db.AutoMigrate(&T{})`.
+- Integer ids: embed `gorm.Model` (or any `ID uint`/`int64` primary key) instead. Choose `gorm.Model` for portable GORM code, integer ids and GORM relations by foreign key (`UserID uint`, has-many, many2many join tables); choose `models.BaseModel` for SurrealDB-native ids, `types.Link` record links and graph edges. With `gorm.Model`: `db.Create(&u)` sets `u.ID` (1, 2, ... from the table's sequence; the record is `users:1`), `db.First(&u, 1)`, `db.Where("id IN ?", []uint{1, 2}).Find(&us)`, `db.Delete(&User{}, 1)`, `db.Preload("Pets").Find(&us)`; associations are saved on Create/Save.
 - Create: `db.Create(&u)` sets `u.ID` (e.g. `users:8tc3a1x7qd9m2k0vbz5e`). Many rows in one INSERT: `surrealdb.CreateMany(db, &[]T{...})`.
 - Get by id: `db.First(&u, "id = ?", id)` where `id` is a `*types.RecordID`.
 - Build a record id: `types.NewRecordID("users", "john-doe")` (any id value, no escaping); from text: `types.ParseRecordID("users:⟨john-doe⟩")`; constants/tests: `types.MustRecordID(...)`. Text form: `id.String()`.
@@ -46,7 +47,8 @@ The v1 path `github.com/dailaim/surrealdb-gorm` (without `/v2`) is the old API; 
 - Pass ids and values as `?` parameters; pass `*types.RecordID` values, not strings.
 - Use `types.Duration` for a SurrealDB `duration` field; a plain `time.Duration` is stored as an int of nanoseconds.
 - Use `class:HNSW` for vector indexes.
-- Embed exactly one of `models.BaseModel`, `models.Edge`, `models.EdgeBaseModel` per model.
+- Embed exactly one of `gorm.Model`, `models.BaseModel`, `models.Edge`, `models.EdgeBaseModel` per model.
+- Keep foreign keys of `gorm.Model` relations as plain integers (`UserID uint`); a relation to a `BaseModel` parent uses `*types.RecordID`.
 - Use `surrealdb.MigratorOf(db)` and `surrealdb.DialectorOf(db)` instead of type assertions on `db.Migrator()` / `db.Dialector`.
 
 ## Don't

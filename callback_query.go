@@ -32,7 +32,7 @@ func optimizeFindByIDList(db *gorm.DB) {
 	}
 	sql := db.Statement.SQL.String()
 	m := idInListRe.FindStringSubmatch(sql)
-	if m == nil {
+	if m == nil || negatedOrAlternative(sql) {
 		return
 	}
 	pred := m[0]  // full "`id` IN ($p1,$p2)"
@@ -88,6 +88,8 @@ func queryCallback(db *gorm.DB) {
 		return
 	}
 
+	noteStatement(db)
+	mapKeyComparisons(db) // before the record-id optimizations look at the vars
 	optimizeFindByID(db)
 	optimizeFindByIDList(db)
 	executeSQL(db)
@@ -120,6 +122,7 @@ func buildQuerySQL(db *gorm.DB) {
 	}
 
 	addSoftDeleteQueryClause(stmt)
+	coerceConditionValues(stmt)
 
 	// First(&user) with user.ID set queries that record (GORM semantics).
 	if stmt.Schema != nil && stmt.ReflectValue.Kind() == reflect.Struct && stmt.ReflectValue.Type() == stmt.Schema.ModelType {
@@ -470,6 +473,18 @@ func splitBuildClauses(all []string) (inner, outer []string) {
 	return inner, outer
 }
 
+// negatedOrAlternative reports whether a SELECT's conditions use NOT or OR,
+// so an `id` predicate in them cannot be turned into direct record access
+// (FROM $id) without changing the result.
+func negatedOrAlternative(sql string) bool {
+	// NULL checks (`x IS NOT NULL`, the widened `(x IS NULL OR x IS NONE)`)
+	// do not count.
+	up := nullCheckNoiseRe.ReplaceAllString(strings.ToUpper(sql), " ")
+	return strings.Contains(up, "NOT ") || strings.Contains(up, " OR ") || strings.Contains(up, "!(")
+}
+
+var nullCheckNoiseRe = regexp.MustCompile(`IS\s+NULL\s+OR\s+\S+\s+IS\s+NONE|IS\s+NOT\s+(?:NULL|NONE)`)
+
 func optimizeFindByID(db *gorm.DB) {
 	if len(db.Statement.Vars) >= 1 {
 		isRecordID := false
@@ -480,6 +495,9 @@ func optimizeFindByID(db *gorm.DB) {
 		}
 		if isRecordID {
 			sql := db.Statement.SQL.String()
+			if negatedOrAlternative(sql) {
+				return // NOT id = x / id = x OR ...: not a record lookup
+			}
 			if db.Statement.Table != "" {
 				quotedTable := fmt.Sprintf("`%s`", db.Statement.Table)
 				targetFrom := fmt.Sprintf("FROM %s", quotedTable)

@@ -81,6 +81,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docs: package overviews for pkg.go.dev (`doc.go` in every package), runnable
   `Example*` functions, an `llms.txt` guide for AI assistants, and README
   "Quick start" / "Upgrading from v1" sections.
+- **`gorm.Model` works as-is: integer auto-increment primary keys.** A model
+  whose primary key is an integer `ID` (`gorm.Model`'s `ID uint`, or any
+  `ID uint|int|int64` with GORM's auto-increment) is stored at the record id
+  `table:N` (`users:1`), next to `models.BaseModel` models, which are unchanged.
+  - Create with a zero ID allocates N from a SurrealDB sequence per table,
+    `<table>_id_seq` (`DEFINE SEQUENCE`, defined by `AutoMigrate` and
+    idempotently by the create), in the same query as the INSERT: one round
+    trip for Create, slices, `CreateInBatches`, `CreateMany`, OnConflict
+    upserts and map creates, inside `db.Transaction` too. The id is written back
+    (`u.ID`, `map["id"]`). Explicit ids are kept and the sequence skips ids
+    already taken, so they never collide later. Sequence values are not reused
+    after a failed or rolled-back create (gaps). `DropTable` removes the sequence.
+  - Reads return the integer (`Find`/`First`/`Scan`/`Pluck("id")`/`Rows()`/raw
+    SQL, FETCHed records). `id` conditions with plain values — `First(&u, 5)`,
+    `Find(&us, []int{1, 2})`, `Where("id = ?" / "id IN ?" / "id > ?")`,
+    `Where(&User{...})`, map conditions, `Delete(&User{}, 5)`, `Model(&u).Update`
+    — are matched to record ids (direct record access where possible);
+    `Order("id")` is numeric and `max/min/sum/avg(id)` aggregate the integer.
+  - Foreign keys stay plain integers. **GORM associations work**: belongs-to,
+    has-one, has-many, polymorphic and many2many (join tables) are saved on
+    Create/Save/Update (`gorm:save_*_associations`, `Select(...).Delete`), and
+    `Preload` runs GORM's foreign-key preloader for every GORM relationship (for
+    integer and RecordID keys; record links keep `FETCH`, edge many2many the
+    graph traversal). `Association(...)` Find/Count/Append/Replace/Delete/Clear
+    work for join tables (their `JOIN` becomes an `IN (SELECT …)` subquery).
+  - GORM's default transaction now wraps a create/update/delete of a model with
+    relationships (so a failing association rolls the record back); other
+    statements still run without one. `SkipDefaultTransaction` turns it off.
+    (The driver used to force `SkipDefaultTransaction`; `CreateInBatches` now
+    also runs in a transaction unless it is set.)
 
 ### Changed
 
@@ -115,6 +145,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (4.0 and earlier sent an internal error); the message is now checked so they
   still match `ErrUniqueViolation`.
 
+- **`Find` into a slice lost multi-word fields** (`OwnerID`, `CreatedAt`, ...):
+  results were decoded by JSON field name only. Every field is now set through
+  the destination's GORM schema (column names, embedded structs, serializers),
+  for slices, structs and smaller "DTO" structs; `sql.Scanner` fields
+  (`sql.NullInt64`, ...) and custom scanner types in `Pluck` get driver values.
+  `Find(&v)` with `v` an `interface{}` holding `&T{}` or `[]T{}` decodes into it.
+- Chained `Model(&u).UpdateColumn("a", 1).UpdateColumn("b", 2)` re-sent the
+  first SET list; each call now sets its own columns.
+- Soft delete writes `DeletedAt` into the deleted value (from `NowFunc`), as GORM does.
+- Setting a nullable field to nil in Update/Save sent `NULL`, which `option<T>`
+  fields reject; it now unsets the field (`NONE`).
+- `Not("id = ?", x)` / conditions with `OR` were turned into direct record
+  access on the `id` value and returned the wrong rows.
+- An OnConflict upsert that updated an existing record overwrote the caller's
+  values (e.g. `UpdatedAt`) with the stored ones; only zero fields are filled now.
+- A map create with a plain primary key (`{"code": "en"}`) got a random record
+  id instead of `table:⟨en⟩`.
+- A `*types.RecordID` foreign key of a has-one/has-many child was typed
+  `record<child_table>` by the migrator; it now references the owner's table.
+- A string foreign key that GORM types after an integer key (polymorphic
+  `OwnerID string`) is defined as `string`, written as a string and matched
+  against integer owner ids; composite-key `(a, b) IN (...)` conditions are
+  expanded to SurrealQL.
+- `gorm.WithResult()` (generics API) now receives `RowsAffected`.
 - **`AutoMigrate` stalled for 30 s per index on SurrealDB 4.0.** A blocking
   `DEFINE INDEX` on 4.0 waits for every transaction still open on the server
   (any session, even read-only), so one long or abandoned transaction made each
