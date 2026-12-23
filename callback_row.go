@@ -60,13 +60,14 @@ func rowCallback(db *gorm.DB) {
 	if statementKeyKind(db) == keyInteger {
 		sql = rewriteIDAggregates(sql)
 	}
+	ctx := rawJoinRowsContext(db, db.Statement.Context) // raw SQL joins (raw_join.go)
 	if isRows, ok := db.Get("rows"); ok && isRows.(bool) {
 		db.Statement.Settings.Delete("rows")
 		db.Statement.Dest, db.Error = db.Statement.ConnPool.QueryContext(
-			db.Statement.Context, sql, db.Statement.Vars...)
+			ctx, sql, db.Statement.Vars...)
 	} else {
 		db.Statement.Dest = db.Statement.ConnPool.QueryRowContext(
-			db.Statement.Context, sql, db.Statement.Vars...)
+			ctx, sql, db.Statement.Vars...)
 	}
 	// GORM logs Statement.SQL once the processor is done: make it the text
 	// the database/sql bridge sends (sdConn applies the same rewrites).

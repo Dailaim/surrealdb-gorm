@@ -51,7 +51,12 @@ func translateSQLDialect(db *gorm.DB) bool {
 		database = d.databaseName()
 	}
 	sql := stmt.SQL.String()
-	out, err := rewriteSQLDialect(sql, database)
+	src, err := translateRawJoins(db, sql) // SELECT … JOIN … in raw SQL (raw_join.go)
+	if err != nil {
+		db.AddError(fmt.Errorf("%w: %v (query: %s)", ErrUnsupportedSQL, err, sql))
+		return false
+	}
+	out, err := rewriteSQLDialect(src, database)
 	if err != nil {
 		db.AddError(fmt.Errorf("%w: %v (query: %s)", ErrUnsupportedSQL, err, sql))
 		return false

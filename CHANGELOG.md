@@ -272,6 +272,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SQL joins written in raw SQL.** `db.Raw("SELECT * FROM users INNER JOIN
+  users Manager ON users.manager_id = Manager.id WHERE users.id = ?", id).Scan(&dest)`
+  (and `Find`, `Rows`, `Row`) used to reach SurrealDB as SQL and fail. A raw
+  `SELECT <projection> FROM t [[AS] a] [LEFT [OUTER]|INNER] JOIN … ON …
+  [WHERE …] [ORDER BY …] [LIMIT …] [OFFSET …]` now runs through the JOIN
+  emulation of `Joins()`: self-joins and bare aliases, plain-key ids
+  (`users:5` ↔ 5) in `ON` and `WHERE`, left joins without a match as NULL
+  columns, and repeated column names (`u.*, p.*`) kept in order, so embedded
+  and `embeddedPrefix` fields, maps and slices scan as with an SQL driver.
+  RIGHT/FULL/CROSS/NATURAL joins, `USING`, GROUP BY/HAVING/DISTINCT/aggregates
+  or UNION with joins, several FROM tables and joins outside a SELECT return
+  `ErrUnsupportedSQL`.
+
 - **Scalar subqueries used as a value compared with or stored an array of
   rows.** `Where("age >= (?)", db.Select("AVG(age)")…)`, the same inside
   `Having`, and `Update("name", db.Model(&Company{}).Select("name").Where("companies.id = users.company_id"))`

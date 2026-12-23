@@ -267,23 +267,7 @@ func buildJoinQuerySQL(db *gorm.DB, sel clause.Select) {
 	if len(inside) > 0 {
 		base += " WHERE " + strings.Join(inside, " AND ")
 	}
-	src := "(" + base + ")"
-	for _, rj := range plan.raws {
-		step := "(SELECT * FROM " + rj.src
-		if rj.on != "" {
-			step += " WHERE " + rj.on
-		}
-		step += ").map(|$sg_j| object::extend($sg_r, {`" + rj.alias + "`: $sg_j}))"
-		if rj.left {
-			step += " || [$sg_r]"
-		}
-		src = "array::flatten(" + src + ".map(|$sg_r| " + step + "))"
-	}
-	if len(plan.raws) > 0 {
-		// A function source loses ORDER BY + LIMIT on SurrealDB 3.3 (the limit
-		// is applied first); a subquery source does not.
-		src = "(SELECT * FROM " + src + ")"
-	}
+	src := joinChainSource(base, plan.raws)
 
 	// Projection.
 	_, hasGroup := stmt.Clauses["GROUP BY"]
@@ -382,6 +366,30 @@ func buildJoinQuerySQL(db *gorm.DB, sel clause.Select) {
 	stmt.SQL.Reset()
 	stmt.SQL.WriteString(b.String())
 	stmt.Settings.Store(joinPlanKey, plan)
+}
+
+// joinChainSource returns the row set of the base SELECT combined with the
+// raw SQL joins: every base row extended with each matching joined row under
+// the join's alias (a left join keeps rows without a match).
+func joinChainSource(base string, raws []*rawJoin) string {
+	src := "(" + base + ")"
+	for _, rj := range raws {
+		step := "(SELECT * FROM " + rj.src
+		if rj.on != "" {
+			step += " WHERE " + rj.on
+		}
+		step += ").map(|$sg_j| object::extend($sg_r, {`" + rj.alias + "`: $sg_j}))"
+		if rj.left {
+			step += " || [$sg_r]"
+		}
+		src = "array::flatten(" + src + ".map(|$sg_r| " + step + "))"
+	}
+	if len(raws) > 0 {
+		// A function source loses ORDER BY + LIMIT on SurrealDB 3.3 (the limit
+		// is applied first); a subquery source does not.
+		src = "(SELECT * FROM " + src + ")"
+	}
+	return src
 }
 
 // buildGormJoinSQL builds the SQL GORM would send for a statement with
