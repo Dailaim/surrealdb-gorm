@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ASSERT string::len($value ?? '') <= n`, so a longer string fails with
   `ErrSchemaViolation` (like `VARCHAR(n)`), and `ColumnTypes` reports `n` as
   the `Length()`. Existing records are not re-checked.
+- A zero `types.Duration` / `types.Decimal` field is now stored as `0s` /
+  `0dec` on every create, batch (`CreateMany`), upsert and `Save` path, like a
+  zero int (it was left unset, NONE). A nil `*types.Duration` / `*types.Decimal`
+  still stays unset, a non-nil pointer to zero stores zero, and a field with a
+  `default:` tag still gets its default. Queries that found such rows with
+  `IS NONE` no longer match newly written zero values; use `= 0s` / `= 0dec`.
+  Old NONE rows still read back as zero.
 
 ### Added
 
