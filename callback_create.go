@@ -479,6 +479,11 @@ func createRecords(db *gorm.DB, d *Dialector) {
 					db.AddError(err)
 					return
 				}
+				if len(stmt.Schema.PrimaryFields) > 1 { // table:[id, …]
+					if rid := primaryKeyRecordID(stmt.Context, stmt.Schema, stmt.Table, elems[i]); rid != nil {
+						ids[i] = rid
+					}
+				}
 			} else if i < len(mapDests) {
 				mapDests[i][autoInc.DBName] = newIDs[i]
 			}

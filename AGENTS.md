@@ -127,7 +127,19 @@ Two kinds of models coexist (`autoincrement.go`):
     `SkipDefaultTransaction`). Many2many through an *edge* table is omitted from
     them (`saveAssociations`) and keeps the RELATE / graph path. Many2many
     association queries (`JOIN join_table ON ...`) become `IN (SELECT VALUE fk
-    FROM join_table WHERE ...)` (`rewriteJoinTable`).
+    FROM join_table WHERE ...)` (`rewriteJoinTable`; several key links:
+    `[a, b] IN (SELECT VALUE [fa, fb] ...)`, `rewriteMultiKeyJoin`). SQL
+    `EXISTS (subquery)` (generics `Set(clause.Association{...})`) is
+    decorrelated into `IN (SELECT VALUE ...)` or uses `$parent`
+    (`exists_rewrite.go`).
+  - **Composite keys with `id`** (`ID`+`Locale` → `blogs:[1, 'ZH']`):
+    `keyCompositeID+i` in the registry; `id` reads as part i, `id` comparisons
+    become `record::id(id)[i]` (`compositeIDRefs`), the id part is allocated
+    from the sequence (`compositeRecordKey`).
+  - **Write conflicts** ("can be retried") are retried for GORM's default
+    transaction (`commitOrRetry` re-runs the processor from the snapshot taken
+    in `beginAssociationTx`) and single non-tx statements (`queryRetrying`),
+    never inside user transactions (`tx_retry.go`).
 - A Go `string` field that GORM types as int (a FK following an integer PK)
   is defined as `string` by `DataTypeOf`.
 
@@ -472,6 +484,8 @@ m.SetTableSchemaFull("users")
 | `autoincrement.go` | Integer auto-increment keys (gorm.Model): sequence allocation (`insertWithSequence`), key-table registry, `id` condition mapping, record id → key on reads, condition coercion |
 | `join_rewrite.go` | many2many join-table `JOIN` → `IN (subquery)`, key unwrapping in `IN (SELECT ...)` subqueries |
 | `record_key.go` | Primary key → record id mapping (`table:key`) |
+| `exists_rewrite.go` / `assoc_rewrite.go` | `EXISTS` → `IN (SELECT VALUE …)` / `$parent`; composite-key and multi-link join rewrites, string-key subqueries, `SELECT *` reload / empty-result resets |
+| `tx_retry.go` | Retry of retryable write conflicts (default transaction, single statements) |
 | `migrator.go` | `AutoMigrate`, `defineFields` (incl. VALUE/FLEXIBLE/PERMISSIONS), `defineIndexes` (CONCURRENTLY; HNSW vector; MTREE returns an error), GORM Migrator methods (`DropTable`, `GetTables`, `ColumnTypes`, columns, indexes) |
 | `migrator_info.go` / `datatype.go` | DEFAULT tag → SurrealQL, parsing `INFO FOR TABLE` definitions; SQL type names → SurrealDB types |
 | `define.go` | `DefineParam`/`Function`/`Sequence`/`User` + generic `Define`/`Remove` |

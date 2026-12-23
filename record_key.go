@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"strings"
 
 	sdkModels "github.com/surrealdb/surrealdb.go/v2/pkg/models"
 	"gorm.io/gorm"
@@ -93,6 +94,25 @@ func primaryKeyRecordID(ctx context.Context, sch *schema.Schema, table string, r
 		return &sdkModels.RecordID{Table: table, ID: keys[0]}
 	}
 	return &sdkModels.RecordID{Table: table, ID: keys}
+}
+
+// compositeRecordKey returns the SurrealQL array key of a composite primary
+// key for insertWithSequence: the allocated sequence value (`$sg_free[…]`) in
+// the position of the auto-increment column autoCol, the row's own column
+// (`$r.col`) elsewhere, in schema order. It is "" for a single primary key.
+func compositeRecordKey(sch *schema.Schema, autoCol string) string {
+	if sch == nil || len(sch.PrimaryFields) < 2 {
+		return ""
+	}
+	parts := make([]string, len(sch.PrimaryFields))
+	for i, f := range sch.PrimaryFields {
+		if f.DBName == autoCol {
+			parts[i] = "$sg_free[$sg_slot[$i]]"
+		} else {
+			parts[i] = "$r." + quoteIdent(f.DBName)
+		}
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // recordKeyValue converts a primary key value into a record id key: strings

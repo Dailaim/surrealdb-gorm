@@ -227,6 +227,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **GORM's generics association API (`Set(clause.Association{...})`) on
+  many2many relationships failed with a parse error.** SQL `EXISTS (SELECT …)`
+  subqueries are now translated: one correlated equality becomes a semi-join
+  `outer.col IN (SELECT VALUE col FROM t WHERE …)` (with the usual key
+  mapping), anything else a `$parent`-correlated `array::len((SELECT …)) > 0`.
+  `NOT EXISTS` works too. A `NOT (…)` condition no longer swallows a trailing
+  `RETURN` clause.
+
+- **Composite primary keys that include `id`** (`ID` + `Locale`, record id
+  `blogs:[1, 'ZH']`): the auto-increment `id` part is allocated from the
+  table's sequence, `id` reads back as that part, `id` comparisons compare it
+  (`record::id(id)[0]`), row-value `(a, b) IN ((…))` lists become array
+  membership, and many2many association queries linking several key columns
+  (`JOIN … ON j.tag_id = tags.id AND j.tag_locale = tags.locale`) are
+  rewritten like single-key ones.
+
+- **Association reads after an unlink or a soft delete returned stale data.**
+  `SELECT *` into an existing struct now clears the fields the record does not
+  have (SurrealDB leaves a cleared foreign key unset instead of NULL), and a
+  `Find` with no rows empties a non-empty destination slice, as GORM does.
+
+- **Polymorphic owners (`OwnerID string`) compared with owner keys from a
+  subquery** (`owner_id IN (SELECT id FROM owners …)`, association unlink /
+  clear) matched nothing: the subquery now selects the keys as strings.
+
+- **A custom join model with soft delete (`SetupJoinTable`)**: its
+  `deleted_at` filter was applied to the outer table instead of the join-table
+  subquery.
+
+- **Concurrent association writes failed with "Transaction conflict … can be
+  retried".** The driver now retries, with bounded exponential backoff (6
+  retries), the units of work it owns: GORM's default transaction around a
+  create/update/delete that saves associations (re-run from the statement's
+  state before the transaction) and single statements sent outside a
+  transaction. Statements inside `db.Transaction` / `db.Begin` are never
+  retried; a conflict there is still `ErrTransactionConflict`.
+
 - **`ErrUniqueViolation` was reported as `ErrRecordExists` on SurrealDB 4.1.**
   4.1 sends unique-index violations with the structured kind `AlreadyExists`
   (4.0 and earlier sent an internal error); the message is now checked so they

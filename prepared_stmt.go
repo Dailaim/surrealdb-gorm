@@ -115,7 +115,9 @@ func runStatement(db *gorm.DB, d *Dialector, query string, params map[string]int
 	if inTx {
 		return surrealdb.Query[interface{}](ctx, txConn.SDKTx(), query, params)
 	}
-	return surrealdb.Query[interface{}](ctx, d.Conn, query, params)
+	// Outside a transaction a statement whose every result is a retryable
+	// write conflict is re-run (tx_retry.go); nothing can apply twice.
+	return queryRetrying(db, d.Conn, query, params)
 }
 
 // namedParams reports whether every parameter name is valid for sql.Named

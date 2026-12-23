@@ -63,6 +63,34 @@ func rewriteJoinTable(sql string, d *Dialector) string {
 		return sql
 	}
 
+	// WHERE conditions only on the join table (its soft-delete filter with a
+	// custom join model, SetupJoinTable) belong in the subquery: outside it
+	// `join`.`col` would be a path into the outer record.
+	var outerWhere []string
+	if strings.HasPrefix(strings.ToUpper(tail), "WHERE ") {
+		where := tail[len("WHERE "):]
+		wend := topLevelIndex(where, []string{"GROUP BY", "GROUP ALL", "ORDER BY", "LIMIT", "START", "OFFSET", "FETCH"})
+		if wend < 0 {
+			wend = len(where)
+		}
+		moved := false
+		for _, cond := range splitTopLevelAnd(where[:wend]) {
+			cond = strings.TrimSpace(cond)
+			if strings.Contains(cond, qj) && !strings.Contains(cond, qa) && !strings.Contains(strings.ToUpper(cond), "SELECT") {
+				filters = append(filters, strings.ReplaceAll(cond, qj, ""))
+				moved = true
+				continue
+			}
+			outerWhere = append(outerWhere, cond)
+		}
+		if moved {
+			tail = where[wend:]
+			if len(outerWhere) > 0 {
+				tail = "WHERE " + strings.Join(outerWhere, " AND ") + " " + tail
+			}
+		}
+	}
+
 	value := jCol
 	if strings.Trim(aCol, "`") == "id" {
 		if k := d.tableKeyKind(a); k == keyInteger || k == keyString {

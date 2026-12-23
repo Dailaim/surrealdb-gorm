@@ -44,17 +44,20 @@ import (
 // sequenceName is the SurrealDB sequence that allocates the ids of table.
 func sequenceName(table string) string { return table + "_id_seq" }
 
-// autoIncrementField returns the single integer auto-increment primary key of
-// sch, or nil.
+// autoIncrementField returns the integer auto-increment primary key of sch, or
+// nil: the single primary key, or the auto-increment part of a composite key
+// (GORM marks an integer `ID` in `ID + Locale` as auto-increment too; the
+// record id is then `table:[id, locale]`, see compositeRecordKey).
 func autoIncrementField(sch *schema.Schema) *schema.Field {
-	if sch == nil || len(sch.PrimaryFields) != 1 {
+	if sch == nil || len(sch.PrimaryFields) == 0 {
 		return nil
 	}
-	f := sch.PrimaryFields[0]
-	if !f.AutoIncrement || isRecordIDField(f) || !isIntegerKind(f.IndirectFieldType.Kind()) {
-		return nil
+	for _, f := range sch.PrimaryFields {
+		if f.AutoIncrement && !isRecordIDField(f) && isIntegerKind(f.IndirectFieldType.Kind()) {
+			return f
+		}
 	}
-	return f
+	return nil
 }
 
 func isIntegerKind(k reflect.Kind) bool {
@@ -69,12 +72,35 @@ const (
 	keyRecord          // RecordID primary key (models.BaseModel): ids stay record ids
 	keyInteger         // single integer primary key: users:5 reads as 5
 	keyString          // single string primary key: users:⟨en⟩ reads as "en"
+
+	// keyCompositeID + i: a composite primary key whose part i is the column
+	// `id` (`blogs:[1, 'ZH']` for ID + Locale): the record id is the only `id`
+	// such a record has, so `id` reads as part i and comparisons on `id`
+	// compare record::id(id)[i] (compositeIDRefs). The other key columns are
+	// stored as ordinary fields too.
+	keyCompositeID keyKind = 16
 )
+
+// compositeIDIndex returns i for keyCompositeID + i.
+func (k keyKind) compositeIDIndex() (int, bool) {
+	if k < keyCompositeID {
+		return 0, false
+	}
+	return int(k - keyCompositeID), true
+}
 
 // schemaKeyKind returns how sch's records are keyed. Only a single primary key
 // whose column is `id` maps the record id back to a plain value; other key
 // columns are stored as ordinary fields as well (record_key.go).
 func schemaKeyKind(sch *schema.Schema) keyKind {
+	if sch != nil && len(sch.PrimaryFields) > 1 {
+		for i, f := range sch.PrimaryFields {
+			if f.DBName == "id" && !isRecordIDField(f) && i < 64 {
+				return keyCompositeID + keyKind(i)
+			}
+		}
+		return keyUnknown
+	}
 	if sch == nil || len(sch.PrimaryFields) != 1 {
 		return keyUnknown
 	}
@@ -168,6 +194,16 @@ func asSDKRecordID(v interface{}) (*sdkModels.RecordID, bool) {
 // plainKey returns the key of a record id as the plain value a model field of
 // kind k holds (an int64 for integer keys, the string for string keys).
 func plainKey(rid *sdkModels.RecordID, k keyKind) (interface{}, bool) {
+	if i, ok := k.compositeIDIndex(); ok {
+		parts, isArr := rid.ID.([]interface{})
+		if !isArr || i >= len(parts) {
+			return nil, false
+		}
+		if n, err := TypesM.ToInt64(parts[i]); err == nil {
+			return n, true
+		}
+		return parts[i], parts[i] != nil
+	}
 	switch k {
 	case keyInteger:
 		if n, err := TypesM.ToInt64(rid.ID); err == nil {
@@ -209,7 +245,9 @@ func (d *Dialector) unwrapKeys(v interface{}, destKind keyKind, depth int) inter
 	case map[string]interface{}:
 		if rid, ok := asSDKRecordID(x["id"]); ok {
 			k := d.tableKeyKind(rid.Table)
-			if (k == keyUnknown || k == keyRecord) && depth == 0 {
+			if _, composite := rid.ID.([]interface{}); composite && k < keyCompositeID {
+				k = keyUnknown // an array id maps only through its table's composite key
+			} else if (k == keyUnknown || k == keyRecord) && depth == 0 {
 				k = destKind
 			}
 			if key, ok := plainKey(rid, k); ok {
@@ -391,6 +429,9 @@ func keyRecordID(d *Dialector, table string, v interface{}) *sdkModels.RecordID 
 	}
 	if _, isExpr := v.(clause.Expression); isExpr {
 		return nil
+	}
+	if _, composite := d.tableKeyKind(table).compositeIDIndex(); composite {
+		return nil // `id` is one part of an array id: compositeIDRefs
 	}
 	if valuer, ok := v.(driver.Valuer); ok { // sql.NullInt64 foreign keys
 		dv, err := valuer.Value()
@@ -617,6 +658,12 @@ func insertWithSequence(db *gorm.DB, d *Dialector, table, extraKey string, rows 
 	keyExt := "{id: $sg_free[$sg_slot[$i]]}"
 	if extraKey != "" && extraKey != "id" {
 		keyExt = fmt.Sprintf("{id: $sg_free[$sg_slot[$i]], %s: $sg_free[$sg_slot[$i]]}", quoteIdent(extraKey))
+	}
+	if key := compositeRecordKey(sch, extraKey); key != "" {
+		keyExt = "{id: type::record($sg_tb, " + key + ")}"
+		if extraKey != "id" {
+			keyExt = fmt.Sprintf("{id: type::record($sg_tb, %s), %s: $sg_free[$sg_slot[$i]]}", key, quoteIdent(extraKey))
+		}
 	}
 	query := fmt.Sprintf("DEFINE SEQUENCE IF NOT EXISTS %s START 1;\n"+
 		"LET $sg_free = array::repeat(0, $sg_ask).map(|$x| sequence::nextval($sg_seq)).filter(|$v| !record::exists(type::record($sg_tb, $v)));\n"+

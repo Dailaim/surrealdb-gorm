@@ -259,12 +259,21 @@ func executeSQL(db *gorm.DB) {
 	// Replace <> with !=
 	sql = strings.ReplaceAll(sql, "<>", "!=")
 
+	// SQL EXISTS (subquery) → IN (SELECT VALUE …) / array::len (exists_rewrite.go).
+	sql = rewriteExists(sql)
+
 	// Replace SQL value lists `IN ($p1,$p2)` with SurrealQL arrays.
 	sql = rewriteInLists(sql)
 
 	// many2many association queries: JOIN join_table → IN (subquery).
+	// Composite keys: row-value IN → array membership (assoc_rewrite.go).
+	sql = rewriteTupleIn(sql, dialector, actualTable)
+	sql = rewriteMultiKeyJoin(sql, dialector)
 	sql = rewriteJoinTable(sql, dialector)
 	sql = unwrapSubqueryKeys(sql, dialector, actualTable)
+	sql = stringifySubqueryKeys(sql, db.Statement)
+	// `id` of a composite-key table is one part of its array record id.
+	sql = compositeIDRefs(sql, dialector, actualTable)
 
 	// SQL aggregates → SurrealQL (count(*) → count(), sum → math::sum, …).
 	isCount := isAggregateSelect(sql)
@@ -465,6 +474,10 @@ func executeSQL(db *gorm.DB) {
 			return
 		}
 
+		if count == 0 {
+			resetEmptySliceDest(db, sql)
+		}
+
 		if db.Statement.Dest != nil && count > 0 {
 			// Find(&v) with v an interface{} holding the real destination
 			// (&User{} or []User{}): decode into that.
@@ -549,6 +562,9 @@ func executeSQL(db *gorm.DB) {
 						var resultMap map[string]interface{}
 						if err := json.Unmarshal(bytes, &resultMap); err == nil {
 							assignSchemaFields(db.Statement.Context, sch, destVal, resultMap)
+							if fullRowSelectRe.MatchString(sql) {
+								zeroMissingFields(db.Statement.Context, sch, destVal, resultMap)
+							}
 						}
 					}
 				case reflect.Slice, reflect.Array:
