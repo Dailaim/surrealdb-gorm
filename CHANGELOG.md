@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sentinel errors `ErrThrown` (a SurrealQL `THROW`, also from a function or a
+  `DEFINE EVENT`), `ErrQueryTimeout` (a statement past its `TIMEOUT`) and
+  `ErrTableNotFound` (a read from a table that was never defined, which
+  SurrealDB 3+ refuses), matched with `errors.Is`. They are only tried after
+  the existing six, so no error changes class.
 - **CBOR conformance vectors:** the `types` package is checked against
   SurrealDB's cross-SDK vectors (surrealdb-protocol v0.15.0, the release the
   official Go SDK pins; vendored, Apache-2.0, under

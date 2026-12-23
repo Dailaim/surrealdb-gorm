@@ -107,8 +107,10 @@ errors); per-statement errors only carry a message (the SDK's `QueryError`), so
 their kind comes from the driver's sentinels: `ErrParse`/`ErrSchemaViolation`
 → `Validation`, `ErrRecordExists`/`ErrUniqueViolation` → `AlreadyExists`,
 `ErrPermission` → `NotAllowed`, `ErrTransactionConflict` →
-`Query/TransactionConflict`, `sql.ErrTxDone` → `Validation`, anything else
-`Unclassified`.
+`Query/TransactionConflict`, `ErrThrown` → `Thrown`, `ErrQueryTimeout` →
+`Query/TimedOut`, `ErrTableNotFound` → `NotFound/Table`, `sql.ErrTxDone` →
+`Validation`, anything else `Unclassified`. The adapter never builds details
+the sentinel does not imply (no record id parsed out of a message).
 
 ## Current results
 
@@ -122,15 +124,18 @@ to a transport, which count as skips).
 | import-export | 0 / 2 / 4 | 0 / 2 / 4 | 0 / 2 / 4 | 0 / 2 / 4 |
 | live | 4 / 1 / 1 | 0 / 0 / 6 | 4 / 1 / 1 | 0 / 0 / 6 |
 | protocol | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 |
-| query | 3 / 5 / 4 | 3 / 5 / 4 | 3 / 6 / 3 | 3 / 6 / 3 |
+| query | 5 / 3 / 4 | 5 / 3 / 4 | 5 / 4 / 3 | 5 / 4 / 3 |
 | sessions | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
 | streaming | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 |
 | transactions | 2 / 1 / 4 | 1 / 0 / 6 | 2 / 1 / 4 | 1 / 0 / 6 |
-| **total** | **11 / 12 / 51** | **6 / 9 / 59** | **11 / 13 / 50** | **6 / 10 / 58** |
+| **total** | **13 / 10 / 51** | **8 / 7 / 59** | **13 / 11 / 50** | **8 / 8 / 58** |
 
-(pass / fail / skip). Passing: `signin-wrong-password-is-invalid-auth`,
+(pass / fail / skip; v4.1.4 gives the v4.0.2 numbers). Passing:
+`signin-wrong-password-is-invalid-auth`,
 `use-selects-namespace-and-database`, `query-statements-are-not-atomic`,
 `query-parse-error-fails-the-whole-call`,
+`query-failed-statement-does-not-fail-the-others`,
+`query-timeout-is-query-timedout`,
 `query-in-a-later-session-sees-committed-writes` (ws and http);
 `live-create-update-delete`, `live-kill-stops-notifications`,
 `live-killed-when-table-removed`, `live-id-is-a-uuid`,
@@ -156,14 +161,15 @@ database/sql rows:
 
 Driver/SDK gaps:
 
-- `query-failed-statement-does-not-fail-the-others`,
-  `query-error-kinds-are-structured`, `query-timeout-is-query-timedout`: a
-  failed statement inside a query response has no kind or details — `THROW`
-  and `TIMEOUT` errors are `Unclassified`, a duplicate record is
-  `AlreadyExists` without `details`. surrealdb.go v2.0.1's `QueryError` keeps
-  only the message, and the driver's classification covers its six sentinels.
-- `live-diff-sends-patches`: a diff notification has no record id
-  (`LiveNotification` has none; neither has the SDK's `connection.Notification`).
+- `query-error-kinds-are-structured`: its `THROW` and missing-table steps pass
+  (`ErrThrown`, `ErrTableNotFound`), but a duplicate record must carry
+  `details: {kind: Record, details: {id}}`. SurrealDB 3.3/4.0/4.1 send `kind`
+  and `details` with every failed statement, but surrealdb.go v2.0.1's
+  `QueryError` keeps only the message, so the driver has no details to give.
+- `live-diff-sends-patches`: a diff notification has no record id. The server
+  protocol carries one (`record`), but the SDK's `connection.Notification`
+  has no field for it, and an UPDATE patch (`/name`) does not contain the id,
+  so the driver cannot give it in every case.
 
 Runner (surrealdb-protocol v0.15.0): an op the adapter answers `Unsupported` on
 a step that expects an error is matched as that error instead of being a skip,

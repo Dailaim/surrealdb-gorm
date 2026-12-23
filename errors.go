@@ -45,6 +45,24 @@ var (
 	// ErrTransactionConflict: the transaction conflicted with a concurrent one
 	// and was not committed. It is safe to retry.
 	ErrTransactionConflict = errors.New("surrealdb: transaction conflict")
+
+	// ErrThrown: a SurrealQL THROW ran — in the statement itself, in a
+	// DEFINE FUNCTION it called, or in a DEFINE EVENT it triggered ("An error
+	// occurred: <the thrown value>"). It is the application's own error, so
+	// the thrown text is in Error().
+	ErrThrown = errors.New("surrealdb: THROW")
+
+	// ErrQueryTimeout: the statement ran past its TIMEOUT clause (or the
+	// server's query timeout) and was not executed ("The query was not
+	// executed because it exceeded the timeout: 50ms"). A context deadline set
+	// by the caller is context.DeadlineExceeded instead.
+	ErrQueryTimeout = errors.New("surrealdb: query timed out")
+
+	// ErrTableNotFound: the statement read a table that was never defined
+	// ("The table 'x' does not exist"; SurrealDB 3+ refuses to SELECT from an
+	// undefined table instead of returning no rows). A missing row is
+	// gorm.ErrRecordNotFound, not this.
+	ErrTableNotFound = errors.New("surrealdb: table does not exist")
 )
 
 // Error is a structured error returned by the SurrealDB driver. It preserves the
@@ -84,7 +102,8 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // Is reports whether the error belongs to the class of the sentinel target
 // (ErrUniqueViolation, ErrRecordExists, ErrSchemaViolation, ErrParse,
-// ErrPermission or ErrTransactionConflict).
+// ErrPermission, ErrTransactionConflict, ErrThrown, ErrQueryTimeout or
+// ErrTableNotFound). An error belongs to one class at most.
 func (e *Error) Is(target error) bool {
 	if e == nil || target == nil {
 		return false
@@ -135,6 +154,13 @@ func wrapError(op, query string, err error) error {
 //	IAM error: Not enough permissions to perform this action                 → ErrPermission
 //	... Transaction conflict: Write conflict, retry the transaction ...
 //	    (RPC kind "Query", detail kind "TransactionConflict")                → ErrTransactionConflict
+//
+// Only when none of those match (see classifyLate):
+//
+//	An error occurred: boom (kind "Thrown"; also inside "Error while processing event e: ...") → ErrThrown
+//	The query was not executed because it exceeded the timeout: 50ms
+//	    (kind "Query", detail kind "TimedOut")                              → ErrQueryTimeout
+//	The table 'x' does not exist (kind "NotFound", detail kind "Table")      → ErrTableNotFound
 func classifyError(detail string, err error) error {
 	var se *sdk.ServerError
 	if err != nil && errors.As(err, &se) {
@@ -161,7 +187,49 @@ func classifyError(detail string, err error) error {
 	if err != nil {
 		msg += "\n" + err.Error()
 	}
-	return classifyMessage(strings.TrimSpace(msg))
+	msg = strings.TrimSpace(msg)
+	if kind := classifyMessage(msg); kind != nil {
+		return kind
+	}
+	return classifyLate(msg, se)
+}
+
+// classifyLate matches the classes added after the first six (ErrThrown,
+// ErrQueryTimeout, ErrTableNotFound). They are only tried when classifyError
+// found none of the first six, so an error those matched keeps its class: a
+// THROW whose text quotes another error ("An error occurred: Database record
+// `t:1` already exists") stays ErrRecordExists, as before ErrThrown existed.
+// se is the server's structured error, nil for a statement error.
+func classifyLate(msg string, se *sdk.ServerError) error {
+	if se != nil {
+		switch {
+		case se.Kind == sdk.KindThrown:
+			return ErrThrown
+		case sdk.IsTimedOut(se):
+			return ErrQueryTimeout
+		case se.Kind == sdk.KindNotFound && detailKindOf(se.Details) == "Table":
+			return ErrTableNotFound
+		}
+	}
+	switch {
+	case msg == "":
+		return nil
+	case strings.Contains(msg, "An error occurred: "):
+		return ErrThrown
+	case strings.Contains(msg, "because it exceeded the timeout"):
+		return ErrQueryTimeout
+	case strings.Contains(msg, "The table '") && strings.Contains(msg, "' does not exist"):
+		return ErrTableNotFound
+	}
+	return nil
+}
+
+// detailKindOf returns the "kind" of a structured error's details
+// ({"kind": "Table", "details": {...}}), or "".
+func detailKindOf(details any) string {
+	m, _ := details.(map[string]any)
+	k, _ := m["kind"].(string)
+	return k
 }
 
 // classifyMessage matches the SurrealDB error message texts listed on
