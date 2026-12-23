@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/surrealdb/surrealdb.go/v2"
@@ -356,7 +358,7 @@ func toDriverValue(v interface{}) driver.Value {
 	case int64:
 		return x
 	case uint:
-		return int64(x)
+		return uintDriverValue(uint64(x))
 	case uint8:
 		return int64(x)
 	case uint16:
@@ -364,7 +366,7 @@ func toDriverValue(v interface{}) driver.Value {
 	case uint32:
 		return int64(x)
 	case uint64:
-		return int64(x)
+		return uintDriverValue(x)
 	case float32:
 		return float64(x)
 	case float64:
@@ -376,6 +378,17 @@ func toDriverValue(v interface{}) driver.Value {
 		}
 		return b
 	}
+}
+
+// uintDriverValue converts an unsigned integer to a driver.Value. database/sql
+// has no unsigned type: a value above math.MaxInt64 (a u64 from SurrealDB 4)
+// goes as its decimal text, which still scans into uint64, string and decimal
+// destinations, instead of wrapping around to a negative int64.
+func uintDriverValue(u uint64) driver.Value {
+	if u > math.MaxInt64 {
+		return strconv.FormatUint(u, 10)
+	}
+	return int64(u)
 }
 
 // countResult reports how many records a result value represents.

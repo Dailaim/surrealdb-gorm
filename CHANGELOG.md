@@ -111,6 +111,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     statements still run without one. `SkipDefaultTransaction` turns it off.
     (The driver used to force `SkipDefaultTransaction`; `CreateInBatches` now
     also runs in a transaction unless it is set.)
+- `conformance/protocol/`: a driver adapter for SurrealDB's official cross-SDK
+  conformance scenarios (surrealdb-protocol v0.15.0), with `run.sh` and the
+  expected result of every scenario on v3.3.2 and v4.0.2 (not part of the
+  published module).
 
 ### Changed
 
@@ -169,6 +173,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against integer owner ids; composite-key `(a, b) IN (...)` conditions are
   expanded to SurrealQL.
 - `gorm.WithResult()` (generics API) now receives `RowsAffected`.
+- A `u64` above `math.MaxInt64` read through `db.Raw(...).Rows()` / `Scan` (or
+  a scanner in `Pluck`) wrapped around to a negative `int64` (SurrealDB 4's
+  `18446744073709551615u64` read as `-1`); it is now passed as its decimal
+  text, which scans into `uint64`, `string` and decimal fields.
 - **`AutoMigrate` stalled for 30 s per index on SurrealDB 4.0.** A blocking
   `DEFINE INDEX` on 4.0 waits for every transaction still open on the server
   (any session, even read-only), so one long or abandoned transaction made each
