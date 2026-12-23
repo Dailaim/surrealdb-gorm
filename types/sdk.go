@@ -2,6 +2,7 @@ package types
 
 import (
 	"database/sql/driver"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -195,7 +196,8 @@ func ToSDKValue(v interface{}) interface{} {
 	}
 	if dv, ok, err := ResolveValuer(v); ok {
 		if err != nil {
-			return nil
+			// A Valuer that fails fails the statement, as with database/sql.
+			return refusedValue{err: fmt.Errorf("surrealdb: %T.Value: %w", v, err)}
 		}
 		if _, again := dv.(driver.Valuer); again {
 			return toSDKComposite(dv)

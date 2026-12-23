@@ -94,10 +94,7 @@ var vectorModels = map[string]any{
 // liveVectorGaps: vectors a GORM round trip cannot carry, with why (see the
 // knownGaps of types/protocol_vectors_test.go).
 var liveVectorGaps = map[string]string{
-	"datetime-year-one":                     "0001-01-01T00:00:00Z is Go's zero time, written as NONE (unset)",
-	"date-infinity-widens-to-datetime":      "encoding/json cannot write years past 9999 for the executor's JSON round trip",
-	"timestamp-infinity-widens-to-datetime": "encoding/json cannot write years past 9999 for the executor's JSON round trip",
-	"record-id-uuid-key":                    "the executor's JSON round trip cannot tell a uuid key from a string key",
+	"datetime-year-one": "0001-01-01T00:00:00Z is Go's zero time, written as NONE (unset)",
 }
 
 // TestProtocolVectorsLive writes every canonical CBOR conformance vector
@@ -164,7 +161,7 @@ func TestProtocolVectorsLive(t *testing.T) {
 					}
 				}
 
-				// Read back through First (executor JSON path).
+				// Read back through First (gorm.Scan, result_scan.go).
 				got := reflect.New(typ)
 				require.NoError(t, db.First(got.Interface(), "id = ?", id).Error)
 				require.NoError(t, c.Check(got.Elem().FieldByName("V").Addr().Interface()), "First")

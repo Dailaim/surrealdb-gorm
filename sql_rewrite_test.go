@@ -68,6 +68,10 @@ func TestWidenNullChecks(t *testing.T) {
 		"WHERE `name` IS NOT NULL":                             "WHERE (`name` IS NOT NULL AND `name` IS NOT NONE)",
 		"WHERE (`deleted_at` IS NULL OR `deleted_at` IS NONE)": "WHERE (`deleted_at` IS NULL OR `deleted_at` IS NONE)",
 		"WHERE note = '`x` IS NULL'":                           "WHERE note = '`x` IS NULL'",
+		"WHERE roles2 IS NULL AND roles3 = $p1":                "WHERE (roles2 IS NULL OR roles2 IS NONE) AND roles3 = $p1",
+		"WHERE t.c IS NOT NULL":                                "WHERE (t.c IS NOT NULL AND t.c IS NOT NONE)",
+		"WHERE $p1 IS NULL":                                    "WHERE $p1 IS NULL",
+		"WHERE (c IS NULL OR c IS NONE)":                       "WHERE (c IS NULL OR c IS NONE)",
 	}
 	for in, want := range cases {
 		if got := widenNullChecks(in); got != want {

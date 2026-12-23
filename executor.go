@@ -490,6 +490,11 @@ func executeSQL(db *gorm.DB) {
 			if joinDecode(db, dialector, res.Result) {
 				return
 			}
+			// A map destination (Find(m), not Find(&m)) is filled in place.
+			if _, isMap := db.Statement.Dest.(map[string]interface{}); isMap {
+				scanResult(db, res.Result, sql, isUpdate)
+				return
+			}
 			var dataToUnmarshal interface{} = res.Result
 
 			destVal := reflect.ValueOf(db.Statement.Dest)
@@ -517,7 +522,9 @@ func executeSQL(db *gorm.DB) {
 				if isPluckElem(destVal.Type().Elem()) {
 					resVal := reflect.ValueOf(res.Result)
 					if resVal.IsValid() && (resVal.Kind() == reflect.Slice || resVal.Kind() == reflect.Array) && resVal.Len() > 0 {
-						if _, isMap := resVal.Index(0).Interface().(map[string]interface{}); isMap {
+						// One column: gorm.Scan below, as for SQL rows. Several
+						// (a projection SurrealDB widened): the first one.
+						if m0, isMap := resVal.Index(0).Interface().(map[string]interface{}); isMap && len(m0) > 1 {
 							newSlice := reflect.MakeSlice(destVal.Type(), 0, resVal.Len())
 							for i := 0; i < resVal.Len(); i++ {
 								if m, ok := resVal.Index(i).Interface().(map[string]interface{}); ok {
@@ -552,8 +559,19 @@ func executeSQL(db *gorm.DB) {
 				}
 			}
 
+			// Every destination a SQL driver's rows can go to is decoded by
+			// gorm.Scan (result_scan.go); the rest through encoding/json.
+			if scanResult(db, res.Result, sql, isUpdate) {
+				return
+			}
+
 			bytes, err := json.Marshal(dataToUnmarshal)
-			if err == nil {
+			if err != nil {
+				// Never return an empty destination without an error.
+				db.AddError(&Error{Op: "decode", Query: sql, Err: err})
+				return
+			}
+			{
 				_ = json.Unmarshal(bytes, db.Statement.Dest)
 
 				// encoding/json matches keys to Go field names, not to GORM

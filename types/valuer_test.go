@@ -39,8 +39,11 @@ func TestToSDKValueResolvesValuers(t *testing.T) {
 
 	// A Valuer returning itself is passed through instead of recursing.
 	require.Equal(t, selfValuer{n: 1}, ToSDKValue(selfValuer{n: 1}))
-	// A failing Valuer yields nil from ToSDKValue; ResolveValuer reports the error.
-	require.Nil(t, ToSDKValue(failingValuer{}))
+	// A failing Valuer yields a value that refuses to encode (so the statement
+	// fails, as with database/sql); ResolveValuer reports the error.
+	refused, isErr := ToSDKValue(failingValuer{}).(error)
+	require.True(t, isErr)
+	require.Error(t, refused)
 	_, ok, err := ResolveValuer(failingValuer{})
 	require.True(t, ok)
 	require.Error(t, err)

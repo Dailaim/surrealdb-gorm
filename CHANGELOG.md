@@ -281,6 +281,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transaction. Statements inside `db.Transaction` / `db.Begin` are never
   retried; a conflict there is still `ErrTransactionConflict`.
 
+- **Query results are decoded by `gorm.Scan`, as rows from any SQL driver.**
+  The executor no longer round-trips results through encoding/json into the
+  destination: a `gorm.Rows` over the SDK values (`result_scan.go`) feeds
+  `gorm.Scan`, and one conversion (`assignResult`) puts each value in its
+  destination. Fixes: custom `sql.Scanner` fields (by value or pointer) read
+  back empty or wrong; serializer fields; `Find`/`First` into a map (also
+  non-pointer `Find(m)`), typed by the model's fields, or `int64`/`time.Time`
+  without a model; single-column `Scan`/`Pluck` into an `sql.Scanner`; field
+  read permissions (`->:false`); NONE fields of a `SELECT *` now reset the
+  destination field like NULL; datetimes past year 9999 and uuid record keys
+  in `types.RecordID` fields now read back exactly. A result that cannot be
+  decoded is an error instead of a silently empty destination. Created
+  records are written back through the same decoding (a Scanner field no
+  longer receives its stored form).
+- **A `driver.Valuer` returning an error now fails the statement** (it was
+  silently written as NULL).
+- **`Table(t).Create(map)` into an integer-keyed table gets an id from the
+  table's sequence** (it got a random record id, which no model could read).
+- **Raw `col IS NULL` conditions match NONE**, as backticked ones already did
+  (`Where("roles IS NULL")`).
 - **`ErrUniqueViolation` was reported as `ErrRecordExists` on SurrealDB 4.1.**
   4.1 sends unique-index violations with the structured kind `AlreadyExists`
   (4.0 and earlier sent an internal error); the message is now checked so they

@@ -254,9 +254,10 @@ func rewriteCountDistinct(s string) string {
 	return b.String()
 }
 
-// nullCheckRe matches `col` IS [NOT] NULL (or `t`.`col`), optionally already
-// followed by the matching NONE check.
-var nullCheckRe = regexp.MustCompile("((?:`[^`]+`\\.)?`[^`]+`)\\s+IS\\s+(NOT\\s+)?NULL(\\s+(?:OR|AND)\\s+(?:`[^`]+`\\.)?`[^`]+`\\s+IS\\s+(?:NOT\\s+)?NONE)?")
+// nullCheckRe matches `col` IS [NOT] NULL (or `t`.`col`, or a bare col / t.col
+// as written in a raw condition), optionally already followed by the matching
+// NONE check. A $param operand is matched too, so that it can be skipped.
+var nullCheckRe = regexp.MustCompile("((?:`[^`]+`|\\$?\\w+)(?:\\.(?:`[^`]+`|\\w+))?)\\s+IS\\s+(NOT\\s+)?NULL(\\s+(?:OR|AND)\\s+(?:`[^`]+`|\\w+)(?:\\.(?:`[^`]+`|\\w+))?\\s+IS\\s+(?:NOT\\s+)?NONE)?")
 
 // widenNullChecks makes GORM's `col` IS NULL also match NONE: in SurrealDB a
 // field that was never set is NONE, which is not equal to NULL. This is what
@@ -269,7 +270,7 @@ func widenNullChecks(sql string) string {
 	return mapOutsideQuotes(sql, func(s string) string {
 		return nullCheckRe.ReplaceAllStringFunc(s, func(m string) string {
 			sub := nullCheckRe.FindStringSubmatch(m)
-			if sub[3] != "" {
+			if sub[3] != "" || strings.HasPrefix(sub[1], "$") {
 				return m
 			}
 			if sub[2] != "" {
