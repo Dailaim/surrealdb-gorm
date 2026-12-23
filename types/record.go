@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
@@ -38,9 +39,13 @@ func NewRecordID(table string, id any) *RecordID {
 //	user:⟨john-doe⟩      -> table "user", string id "john-doe"
 //	user:`john-doe`      -> same as above
 //	⟨my table⟩:⟨10⟩      -> table "my table", string id "10"
+//	t:[1, 'a']           -> array id []any{int64(1), "a"}
+//	t:{ a: 1, b: 'x' }   -> object id map[string]any{"a": int64(1), "b": "x"}
+//	t:u'0189e0a5-...'    -> uuid id (models.UUID)
 //
-// Array, object and UUID ids have no unambiguous text form here; build those
-// with NewRecordID.
+// Inside array and object ids, strings take SurrealQL's escapes (\n, \t,
+// \uXXXX, \u{1F600}, ...), integers are int64, floats (1.5, 1.5f) float64,
+// and true, false, NONE and NULL are themselves. Ranges are not supported.
 func ParseRecordID(s string) (*RecordID, error) {
 	table, rest, err := parseRecordIDPart(s, true)
 	if err != nil {
@@ -56,13 +61,19 @@ func ParseRecordID(s string) (*RecordID, error) {
 	if rest == "" {
 		return nil, fmt.Errorf("invalid record id %q: empty id", s)
 	}
-	switch rest[0] {
-	case '[', '{':
-		return nil, fmt.Errorf("invalid record id %q: array/object ids are not supported by ParseRecordID, use NewRecordID", s)
-	case 'u':
-		if len(rest) > 1 && (rest[1] == '\'' || rest[1] == '"') {
-			return nil, fmt.Errorf("invalid record id %q: uuid ids are not supported by ParseRecordID, use NewRecordID", s)
+	if rest[0] == '[' || rest[0] == '{' || (len(rest) > 1 && rest[0] == 'u' && (rest[1] == '\'' || rest[1] == '"')) {
+		p := &keyParser{s: rest}
+		key, err := p.value()
+		if err == nil {
+			p.space()
+			if p.i != len(p.s) {
+				err = fmt.Errorf("unexpected %q after id", p.s[p.i:])
+			}
 		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid record id %q: %w", s, err)
+		}
+		return NewRecordID(table, key), nil
 	}
 
 	escaped := rest[0] == '`' || strings.HasPrefix(rest, "⟨")
@@ -86,6 +97,262 @@ func ParseRecordID(s string) (*RecordID, error) {
 		}
 	}
 	return NewRecordID(table, id), nil
+}
+
+// keyParser reads the SurrealQL values of an array, object or uuid record id.
+type keyParser struct {
+	s string
+	i int
+}
+
+func (p *keyParser) space() {
+	for p.i < len(p.s) && (p.s[p.i] == ' ' || p.s[p.i] == '\t' || p.s[p.i] == '\n' || p.s[p.i] == '\r') {
+		p.i++
+	}
+}
+
+func (p *keyParser) eat(c byte) bool {
+	p.space()
+	if p.i < len(p.s) && p.s[p.i] == c {
+		p.i++
+		return true
+	}
+	return false
+}
+
+//nolint:gocyclo // one case per SurrealQL value form
+func (p *keyParser) value() (any, error) {
+	p.space()
+	if p.i >= len(p.s) {
+		return nil, fmt.Errorf("unexpected end of id")
+	}
+	c := p.s[p.i]
+	switch {
+	case c == '[':
+		p.i++
+		out := []any{}
+		if p.eat(']') {
+			return out, nil
+		}
+		for {
+			v, err := p.value()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+			if p.eat(']') {
+				return out, nil
+			}
+			if !p.eat(',') {
+				return nil, fmt.Errorf("want ',' or ']' at %q", p.s[p.i:])
+			}
+			if p.eat(']') { // trailing comma
+				return out, nil
+			}
+		}
+	case c == '{':
+		p.i++
+		out := map[string]any{}
+		if p.eat('}') {
+			return out, nil
+		}
+		for {
+			p.space()
+			var key string
+			if p.i < len(p.s) && (p.s[p.i] == '\'' || p.s[p.i] == '"') {
+				k, err := p.str()
+				if err != nil {
+					return nil, err
+				}
+				key = k
+			} else {
+				start := p.i
+				for p.i < len(p.s) && isIdentByte(p.s[p.i]) {
+					p.i++
+				}
+				if start == p.i {
+					return nil, fmt.Errorf("want an object key at %q", p.s[p.i:])
+				}
+				key = p.s[start:p.i]
+			}
+			if !p.eat(':') {
+				return nil, fmt.Errorf("want ':' after object key %q", key)
+			}
+			v, err := p.value()
+			if err != nil {
+				return nil, err
+			}
+			out[key] = v
+			if p.eat('}') {
+				return out, nil
+			}
+			if !p.eat(',') {
+				return nil, fmt.Errorf("want ',' or '}' at %q", p.s[p.i:])
+			}
+			if p.eat('}') {
+				return out, nil
+			}
+		}
+	case c == '\'' || c == '"':
+		return p.str()
+	case c == 'u' && p.i+1 < len(p.s) && (p.s[p.i+1] == '\'' || p.s[p.i+1] == '"'):
+		p.i++
+		text, err := p.str()
+		if err != nil {
+			return nil, err
+		}
+		u, err := parseUUID(text)
+		if err != nil {
+			return nil, err
+		}
+		return u, nil
+	case c == '-' || c == '+' || (c >= '0' && c <= '9'):
+		return p.number()
+	}
+	start := p.i
+	for p.i < len(p.s) && isIdentByte(p.s[p.i]) {
+		p.i++
+	}
+	switch word := p.s[start:p.i]; word {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	case "NONE", "NULL", "none", "null":
+		return nil, nil
+	case "":
+		return nil, fmt.Errorf("unexpected %q", p.s[p.i:])
+	default:
+		return nil, fmt.Errorf("unsupported value %q in id", word)
+	}
+}
+
+func isIdentByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// number reads an integer (int64) or a float (with '.', an exponent or the
+// suffix f), as SurrealQL writes them.
+func (p *keyParser) number() (any, error) {
+	start := p.i
+	if p.s[p.i] == '-' || p.s[p.i] == '+' {
+		p.i++
+	}
+	isFloat := false
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		switch {
+		case c >= '0' && c <= '9', c == '_':
+		case c == '.' || c == 'e' || c == 'E':
+			isFloat = true
+		case (c == '-' || c == '+') && (p.s[p.i-1] == 'e' || p.s[p.i-1] == 'E'):
+		default:
+			goto done
+		}
+		p.i++
+	}
+done:
+	text := strings.ReplaceAll(p.s[start:p.i], "_", "")
+	if p.i < len(p.s) && p.s[p.i] == 'f' {
+		p.i++
+		isFloat = true
+	}
+	if !isFloat {
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+			return n, nil
+		}
+		return nil, fmt.Errorf("integer %s does not fit int64", text)
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return nil, fmt.Errorf("bad number %q", text)
+	}
+	return f, nil
+}
+
+// str reads a quoted SurrealQL string with its escapes: \\ \' \" \/ \b \f
+// \n \r \t \0 \uXXXX and \u{X...}. Unknown escapes and lone surrogates are
+// errors, as in SurrealDB.
+func (p *keyParser) str() (string, error) {
+	quote := p.s[p.i]
+	p.i++
+	var b strings.Builder
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		switch {
+		case c == quote:
+			p.i++
+			return b.String(), nil
+		case c == '\\':
+			p.i++
+			if p.i >= len(p.s) {
+				return "", fmt.Errorf("dangling escape")
+			}
+			e := p.s[p.i]
+			p.i++
+			switch e {
+			case '\\', '\'', '"', '/', '`':
+				b.WriteByte(e)
+			case 'b':
+				b.WriteByte('\b')
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			case '0':
+				b.WriteByte(0)
+			case 'u':
+				r, err := p.unicodeEscape()
+				if err != nil {
+					return "", err
+				}
+				b.WriteRune(r)
+			default:
+				return "", fmt.Errorf("unknown escape \\%c", e)
+			}
+		default:
+			b.WriteByte(c)
+			p.i++
+		}
+	}
+	return "", fmt.Errorf("unterminated string")
+}
+
+func (p *keyParser) unicodeEscape() (rune, error) {
+	var hexText string
+	if p.i < len(p.s) && p.s[p.i] == '{' {
+		end := strings.IndexByte(p.s[p.i:], '}')
+		if end < 0 {
+			return 0, fmt.Errorf("unterminated \\u{...} escape")
+		}
+		hexText = p.s[p.i+1 : p.i+end]
+		p.i += end + 1
+		if hexText == "" || len(hexText) > 6 {
+			return 0, fmt.Errorf("bad \\u{%s} escape", hexText)
+		}
+	} else {
+		if p.i+4 > len(p.s) {
+			return 0, fmt.Errorf("short \\u escape")
+		}
+		hexText = p.s[p.i : p.i+4]
+		p.i += 4
+	}
+	n, err := strconv.ParseUint(hexText, 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("bad \\u escape %q", hexText)
+	}
+	r := rune(n)
+	if r >= 0xD800 && r <= 0xDFFF {
+		return 0, fmt.Errorf("\\u%s is a lone surrogate, not a character", hexText)
+	}
+	if !utf8.ValidRune(r) {
+		return 0, fmt.Errorf("\\u%s is not a character", hexText)
+	}
+	return r, nil
 }
 
 // MustRecordID is like ParseRecordID but panics if s is not a valid record id.
@@ -286,13 +553,58 @@ func (r *RecordID) UnmarshalJSON(data []byte) error {
 		return r.parseInto(s)
 	}
 
-	var raw models.RecordID
-	if err := json.Unmarshal(data, &raw); err == nil {
-		r.RecordID = raw
+	// The SDK's models.RecordID has no JSON form of its own, so a record id
+	// that went through encoding/json is {"Table":"t","ID":<key>}. Numbers are
+	// read exactly: an integer key is an int64 (person:1), not the float64
+	// json.Unmarshal would make of it (person:1f, another record).
+	var raw struct {
+		Table string
+		ID    any
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err == nil && raw.Table != "" {
+		id, err := fromJSONNumbers(raw.ID)
+		if err != nil {
+			return fmt.Errorf("cannot unmarshal %s into RecordID: %w", string(data), err)
+		}
+		r.RecordID = models.RecordID{Table: raw.Table, ID: id}
 		return nil
 	}
 
 	return fmt.Errorf("cannot unmarshal %s into RecordID", string(data))
+}
+
+// fromJSONNumbers replaces the json.Numbers of a decoded value with int64
+// (integers) or float64.
+func fromJSONNumbers(v any) (any, error) {
+	switch x := v.(type) {
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n, nil
+		}
+		if strings.ContainsAny(x.String(), ".eE") {
+			return x.Float64()
+		}
+		return nil, fmt.Errorf("integer %s does not fit int64", x)
+	case []any:
+		for i := range x {
+			e, err := fromJSONNumbers(x[i])
+			if err != nil {
+				return nil, err
+			}
+			x[i] = e
+		}
+	case map[string]any:
+		for k := range x {
+			e, err := fromJSONNumbers(x[k])
+			if err != nil {
+				return nil, err
+			}
+			x[k] = e
+		}
+	}
+	return v, nil
 }
 
 func (r *RecordID) parseInto(s string) error {
