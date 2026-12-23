@@ -117,6 +117,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ORDER BY …)` subquery is emulated server-side with a SurrealQL block that
   reads the related rows once (ordered) and keeps the first `n` per parent
   (`array::filter` + `array::slice`), keeping the requested order.
+- **SQL dialect translation** (token-based, quote- and bracket-aware): table
+  aliases (`Table("users AS u")`, `FROM users u`, `UPDATE users u`; `u.col` →
+  `col`, a correlated `u.col` in a subquery → `$parent.col`), `FROM (subquery)
+  [AS] t` and `Table("(?) as u", sub)`, `CASE [x] WHEN … THEN … ELSE … END` →
+  `IF … END`, `COALESCE`/`IFNULL`/`NVL` → `??`, and schema-qualified tables
+  (`Table("gorm.user")`, `TableName() "gorm.user"`: `QuoteTo` now quotes dotted
+  names as paths, `` `gorm`.`user` ``; the schema must be the DSN's database).
+  A raw `INSERT INTO t (cols) VALUES …` into a `gorm.Model`-style table takes
+  its ids from the table's sequence. Constructs that cannot be translated (a
+  FROM list of several aliased sources, i.e. an SQL cross join; another
+  database's table) fail with the new `ErrUnsupportedSQL`.
 - Sentinel errors `ErrThrown` (a SurrealQL `THROW`, also from a function or a
   `DEFINE EVENT`), `ErrQueryTimeout` (a statement past its `TIMEOUT`) and
   `ErrTableNotFound` (a read from a table that was never defined, which
@@ -275,6 +286,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `blogs:[1, 'ZH']`) compared the whole array record key with the column
   and rejected every join row; they now compare the `id` part of the key
   (`record::id(id)[0]`), in the check event and in OnDelete/OnUpdate actions.
+- `Where("id = ?", id).Last(&x)` failed with a parse error (`… DESC LIMIT 1`):
+  the direct record access now drops the whole `ORDER BY id DESC`.
+- `Table("users").Preload(...)` without a model no longer turns the preload
+  into a `FETCH`; it fails with GORM's `ErrModelValueRequired`, as in GORM.
 - **GORM's generics association API (`Set(clause.Association{...})`) on
   many2many relationships failed with a parse error.** SQL `EXISTS (SELECT …)`
   subqueries are now translated: one correlated equality becomes a semi-join

@@ -229,6 +229,9 @@ func assignSchemaFields(ctx context.Context, sch *schema.Schema, rv reflect.Valu
 
 func executeSQL(db *gorm.DB) {
 	dialector := db.Dialector.(*Dialector)
+	if !translateSQLDialect(db) { // aliases, CASE, COALESCE (dialect_rewrite.go)
+		return
+	}
 	noteStatement(db)
 	// `id` compared with plain integer keys → record ids (autoincrement.go).
 	mapKeyComparisons(db)

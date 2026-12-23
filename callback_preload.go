@@ -20,6 +20,9 @@ func handlePreloadAsFetch(db *gorm.DB) {
 	if len(db.Statement.Preloads) == 0 {
 		return
 	}
+	if db.Statement.Schema == nil {
+		return // no model (Table("users")): gorm:preload reports ErrModelValueRequired
+	}
 
 	dialector, _ := db.Dialector.(*Dialector)
 

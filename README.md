@@ -234,6 +234,13 @@ db.Delete(&User{}, 1)
   joins (`Joins("Company")`, `Joins("Manager.Company")`) load the related row
   in the same query; raw `LEFT|INNER JOIN t ON a.x = b.y [AND ...]` strings
   repeat rows per match as in SQL. Other join forms return an error.
+- SQL spellings in `Table`/`Select`/`Where`/`Raw` are translated: table
+  aliases (`Table("users AS u").Where("u.name = ?", n)`), `FROM (subquery) AS t`
+  and `Table("(?) as u", subQuery)`, `CASE WHEN … END` (→ `IF … END`),
+  `COALESCE`/`IFNULL` (→ `??`), `schema.table` (the schema must be the DSN's
+  database) and a raw `INSERT INTO t (cols) VALUES …` gets its integer id from
+  the sequence. A FROM list of several aliased sources (an SQL cross join)
+  fails with `ErrUnsupportedSQL`.
 
 Use `models.BaseModel` for SurrealDB-native ids (random `users:8tc3a1x7…`,
 record links, graph edges); use `gorm.Model` for portable GORM code and
