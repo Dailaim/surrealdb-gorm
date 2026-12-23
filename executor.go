@@ -487,6 +487,10 @@ func executeSQL(db *gorm.DB) {
 			}
 			// users:5 → 5 for tables (and destinations) keyed by a plain value.
 			res.Result = dialector.unwrapRecordKeys(res.Result, destKeyKind(db))
+			// Joins(...) queries (join_emulate.go) decode their combined rows.
+			if joinDecode(db, dialector, res.Result) {
+				return
+			}
 			var dataToUnmarshal interface{} = res.Result
 
 			destVal := reflect.ValueOf(db.Statement.Dest)

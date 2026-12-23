@@ -81,6 +81,8 @@ func queryCallback(db *gorm.DB) {
 		if db.Error != nil {
 			return
 		}
+	} else {
+		db.Statement.Settings.Delete(joinPlanKey) // raw SQL: not a built join
 	}
 
 	// DryRun only builds the statement (db.ToSQL, Session{DryRun: true}).
@@ -90,8 +92,10 @@ func queryCallback(db *gorm.DB) {
 
 	noteStatement(db)
 	mapKeyComparisons(db) // before the record-id optimizations look at the vars
-	optimizeFindByID(db)
-	optimizeFindByIDList(db)
+	if !hasJoinPlan(db) { // a join query reads a derived row set, not the table
+		optimizeFindByID(db)
+		optimizeFindByIDList(db)
+	}
 	executeSQL(db)
 }
 
@@ -99,7 +103,14 @@ func queryCallback(db *gorm.DB) {
 // the same statement as a query, with the table qualifier dropped from column
 // references because the database/sql bridge does not know the table.
 func buildRowQuerySQL(db *gorm.DB) {
+	if len(db.Statement.Joins) > 0 {
+		db.Statement.Settings.Store(joinRowQueryKey, true)
+		defer db.Statement.Settings.Delete(joinRowQueryKey)
+	}
 	buildQuerySQL(db)
+	if len(db.Statement.Joins) > 0 && db.DryRun {
+		return // GORM's own SQL (buildGormJoinSQL)
+	}
 	if sql := db.Statement.SQL.String(); db.Statement.Table != "" {
 		db.Statement.SQL.Reset()
 		db.Statement.SQL.WriteString(stripTablePrefix(sql, db.Statement.Table))
@@ -119,6 +130,13 @@ func buildQuerySQL(db *gorm.DB) {
 	stmt := db.Statement
 	if len(stmt.BuildClauses) == 0 {
 		stmt.BuildClauses = queryBuildClauses
+	}
+	stmt.Settings.Delete(joinPlanKey)
+	if len(stmt.Joins) > 0 && db.DryRun {
+		// ToSQL / DryRun: the SQL GORM itself would send (the JOIN emulation
+		// is built at execution).
+		buildGormJoinSQL(db)
+		return
 	}
 
 	addSoftDeleteQueryClause(stmt)
@@ -206,6 +224,15 @@ func buildQuerySQL(db *gorm.DB) {
 	// / Table("users AS u") overrides (Statement.TableExpr).
 	if _, ok := stmt.Clauses["FROM"]; !ok && (stmt.Table != "" || stmt.TableExpr != nil) {
 		stmt.AddClause(clause.From{})
+	}
+
+	if len(stmt.Joins) > 0 {
+		if len(having) > 0 {
+			db.AddError(fmt.Errorf("%w: HAVING with Joins", errJoin))
+			return
+		}
+		buildJoinQuerySQL(db, sel)
+		return
 	}
 
 	if len(having) == 0 {

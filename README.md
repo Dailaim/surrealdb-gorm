@@ -224,6 +224,10 @@ db.Delete(&User{}, 1)
   Create/Save (in one transaction unless `SkipDefaultTransaction`), and
   `Preload` / `Association(...)` work for belongs-to, has-one, has-many,
   polymorphic and many2many join tables, with integer and RecordID keys.
+- `Joins` / `InnerJoins` are emulated (SurrealQL has no JOIN): association
+  joins (`Joins("Company")`, `Joins("Manager.Company")`) load the related row
+  in the same query; raw `LEFT|INNER JOIN t ON a.x = b.y [AND ...]` strings
+  repeat rows per match as in SQL. Other join forms return an error.
 
 Use `models.BaseModel` for SurrealDB-native ids (random `users:8tc3a1x7…`,
 record links, graph edges); use `gorm.Model` for portable GORM code and
