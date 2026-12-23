@@ -32,6 +32,8 @@ func TestClassifyErrorMessages(t *testing.T) {
 		{"throw in event", "Error while processing event e: An error occurred: event says no", ErrThrown},
 		{"timeout", "The query was not executed because it exceeded the timeout: 50ms", ErrQueryTimeout},
 		{"missing table", "The table 'nonexistent_tbl' does not exist", ErrTableNotFound},
+		{"not executed (failed block)", "The query was not executed due to a failed transaction", ErrNotExecuted},
+		{"not executed (cancelled block)", "The query was not executed due to a cancelled transaction", ErrNotExecuted},
 		{"missing function", "Function 'fn::nope' not found: The function 'fn::nope' does not exist", nil},
 		{"table already exists", "The table 'strict' already exists", nil},
 		// A THROW quoting another class keeps that class (it was matched
@@ -78,6 +80,8 @@ func TestClassifyErrorServerKinds(t *testing.T) {
 			Details: map[string]any{"kind": "TimedOut", "details": map[string]any{"duration": "50ms"}}}, ErrQueryTimeout},
 		{"table not found", &sdk.ServerError{Kind: sdk.KindNotFound, Message: "x",
 			Details: map[string]any{"kind": "Table", "details": map[string]any{"name": "t"}}}, ErrTableNotFound},
+		{"not executed", &sdk.ServerError{Kind: sdk.KindQuery, Message: "x",
+			Details: map[string]any{"kind": "NotExecuted"}}, ErrNotExecuted},
 		{"other not found", &sdk.ServerError{Kind: sdk.KindNotFound, Message: "x",
 			Details: map[string]any{"kind": "Namespace"}}, nil},
 		// The first six classes win over the later ones.
@@ -100,7 +104,7 @@ func TestErrorIs(t *testing.T) {
 		t.Fatalf("errors.Is(err, ErrUniqueViolation) = false for %v", err)
 	}
 	for _, other := range []error{ErrRecordExists, ErrSchemaViolation, ErrParse, ErrPermission, ErrTransactionConflict,
-		ErrThrown, ErrQueryTimeout, ErrTableNotFound} {
+		ErrThrown, ErrQueryTimeout, ErrTableNotFound, ErrNotExecuted} {
 		if errors.Is(err, other) {
 			t.Errorf("errors.Is(err, %v) = true, want false", other)
 		}

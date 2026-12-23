@@ -109,6 +109,19 @@
 // move bytes with [PutFile], [GetFile], [FileHead], [ListFiles], [CopyFile],
 // [RenameFile], [DeleteFile] and [FileExists].
 //
+// # Raw SurrealQL
+//
+// db.Raw(...).Scan loads the first statement's result into structs or values.
+// For SurrealQL that rows cannot express (multi-statement scripts, RETURN of
+// arrays, record ids and NONE that keep their types), [Query] returns one
+// [StatementResult] per statement with SurrealDB's types and a per-statement
+// Err; [QueryAs] and [ResultAs] decode results into Go types.
+//
+//	res, err := surrealdb.Query(db, "RETURN [3]; RETURN person:1", nil)
+//	if err == nil {
+//		err = res.Err() // the statements that failed, if any
+//	}
+//
 // # Transactions
 //
 // db.Transaction(func(tx *gorm.DB) error { ... }) runs a native interactive
@@ -121,7 +134,8 @@
 // Query failures are *[Error] values. Test the kind with errors.Is and the
 // sentinels — [ErrUniqueViolation], [ErrRecordExists], [ErrSchemaViolation],
 // [ErrParse], [ErrPermission], [ErrTransactionConflict], [ErrThrown],
-// [ErrQueryTimeout], [ErrTableNotFound] — never by matching message text. A missing row from First/Take/Last is gorm.ErrRecordNotFound.
+// [ErrQueryTimeout], [ErrTableNotFound], [ErrNotExecuted] — never by matching
+// message text. A missing row from First/Take/Last is gorm.ErrRecordNotFound.
 //
 //	if errors.Is(db.Create(&u).Error, surrealdb.ErrUniqueViolation) { ... }
 //

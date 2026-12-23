@@ -81,24 +81,19 @@ started with their own flags. Without it the runner starts `surreal` itself
 | `connect` | — | records the URL; the driver connects and signs in in one step (`gorm.Open`), so the handle is opened on `signin` |
 | `signin` (system user) | `gorm.Open(surrealdb.New(surrealdb.Config{Endpoint, Namespace, Database, Username, Password}))` | the result is `null`: the driver does not expose the token. Until `use`, the handle uses `conformance`/`conformance_adapter` |
 | `use` | reopens with the new `Namespace`/`Database` | `null` namespace/database: Unsupported (the driver always selects both) |
-| `query` | `db.Raw(stmt, map[string]any{...}).Rows()` per statement | see below |
+| `query` | `surrealdb.Query(db, sql, vars)`, one result per statement | see below |
 | `ping` | `db.DB()` → `(*sql.DB).Ping` | |
 | `begin` / `commit` / `cancel` | `db.Begin()` / `tx.Commit()` / `tx.Rollback()`; `query` with `txn` runs on `tx` | over HTTP `db.Begin` refuses up front (Unsupported) |
 | `live` / `live_id` / `next_notification` / `kill` | `surrealdb.Live(db, table, LiveOptions{Diff})`, `LiveQuery.ID()`, `Notifications()`, `Close()` | `record` is the record's `id` field: `LiveNotification` has no record id of its own |
 | `close` | `(*sql.DB).Close` | |
 | everything else | Unsupported (a skip) | `version`, `run`, `signup`, `authenticate`, `invalidate`, `info`, `set`, `unset`, `query_stream`, `live_of`, sessions, `import`/`export`, `raw_rpc`/`raw_http`, `format: cbor.2` |
 
-`query`: the driver's raw-query API returns the **first** statement's result as
-rows (`db.Raw(...).Rows()` / `Scan`), so the adapter splits the text on its
-top-level `;` and runs each statement on its own. A text with `BEGIN`/`COMMIT`/
-`CANCEL` statements cannot be split without changing its meaning: Unsupported.
-Query variables are bound as GORM named arguments (`$name` → `@name`). The
-statement's value is rebuilt from the rows: one row per record, a single
-`value` column for scalars; a `RETURN` or `... ONLY ...` statement reports its
-single row as the value. Row values are what database/sql carries — `int64`,
-`float64`, `string`, `bool`, `time.Time`, JSON text for nested values — so
-record ids come back as their SurrealQL text (`person:⟨1⟩`), decimals as
-strings, and NONE as `null`.
+`query`: `surrealdb.Query(db, sql, vars)`, the driver's API for raw SurrealQL
+with one typed result per statement, so the text is sent as is (BEGIN/COMMIT
+blocks included) and each result maps onto the op's result. Values keep the
+SDK's types: record ids are `models.RecordID` with typed keys, NONE is
+`models.None` (distinct from NULL), datetimes, durations, uuids, decimals and
+bytes are typed, and SurrealDB 4 sized numbers keep their kind (`$u8`, ...).
 
 Errors: a statement error is reported per statement, a call error (parse error,
 finished transaction) fails the op. The kind is the server's structured kind
@@ -108,7 +103,7 @@ their kind comes from the driver's sentinels: `ErrParse`/`ErrSchemaViolation`
 → `Validation`, `ErrRecordExists`/`ErrUniqueViolation` → `AlreadyExists`,
 `ErrPermission` → `NotAllowed`, `ErrTransactionConflict` →
 `Query/TransactionConflict`, `ErrThrown` → `Thrown`, `ErrQueryTimeout` →
-`Query/TimedOut`, `ErrTableNotFound` → `NotFound/Table`, `sql.ErrTxDone` →
+`Query/TimedOut`, `ErrTableNotFound` → `NotFound/Table`, `ErrNotExecuted` → `Query/NotExecuted`, `sql.ErrTxDone` →
 `Validation`, anything else `Unclassified`. The adapter never builds details
 the sentinel does not imply (no record id parsed out of a message).
 
@@ -119,43 +114,43 @@ to a transport, which count as skips).
 
 | Scenario file | v3.3.2 ws | v3.3.2 http | v4.0.2 ws | v4.0.2 http |
 |---|---|---|---|---|
-| connection | 2 / 3 / 10 | 2 / 2 / 11 | 2 / 3 / 10 | 2 / 2 / 11 |
+| connection | 3 / 2 / 10 | 3 / 1 / 11 | 3 / 2 / 10 | 3 / 1 / 11 |
 | deny | 0 / 0 / 6 | 0 / 0 / 6 | 0 / 0 / 6 | 0 / 0 / 6 |
 | import-export | 0 / 2 / 4 | 0 / 2 / 4 | 0 / 2 / 4 | 0 / 2 / 4 |
 | live | 4 / 1 / 1 | 0 / 0 / 6 | 4 / 1 / 1 | 0 / 0 / 6 |
 | protocol | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 |
-| query | 5 / 3 / 4 | 5 / 3 / 4 | 5 / 4 / 3 | 5 / 4 / 3 |
+| query | 8 / 1 / 3 | 8 / 1 / 3 | 8 / 2 / 2 | 8 / 2 / 2 |
 | sessions | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 | 0 / 0 / 8 |
 | streaming | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 | 0 / 0 / 7 |
-| transactions | 2 / 1 / 4 | 1 / 0 / 6 | 2 / 1 / 4 | 1 / 0 / 6 |
-| **total** | **13 / 10 / 51** | **8 / 7 / 59** | **13 / 11 / 50** | **8 / 8 / 58** |
+| transactions | 4 / 0 / 3 | 2 / 0 / 5 | 4 / 0 / 3 | 2 / 0 / 5 |
+| **total** | **19 / 6 / 49** | **13 / 4 / 57** | **19 / 7 / 48** | **13 / 5 / 56** |
 
 (pass / fail / skip; v4.1.4 gives the v4.0.2 numbers). Passing:
 `signin-wrong-password-is-invalid-auth`,
 `use-selects-namespace-and-database`, `query-statements-are-not-atomic`,
 `query-parse-error-fails-the-whole-call`,
 `query-failed-statement-does-not-fail-the-others`,
-`query-timeout-is-query-timedout`,
-`query-in-a-later-session-sees-committed-writes` (ws and http);
+`query-timeout-is-query-timedout`, `query-one-result-per-statement`,
+`query-record-key-types-are-distinct`,
+`query-variables-do-not-leak-into-the-session`,
+`query-transaction-block-abandons-its-statements`,
+`query-in-a-later-session-sees-committed-writes`,
+`transaction-block-in-one-query` (ws and http);
 `live-create-update-delete`, `live-kill-stops-notifications`,
 `live-killed-when-table-removed`, `live-id-is-a-uuid`,
-`transaction-cancel-discards-writes`, `transaction-is-finished-after-commit`
-(ws); `transaction-not-over-http` (http).
+`transaction-cancel-discards-writes`, `transaction-is-finished-after-commit`,
+`transaction-isolates-writes-until-commit` (ws); `transaction-not-over-http`
+(http).
 
 ### Why the failures fail
 
-By design — the driver is a GORM driver and hands results over as
-database/sql rows:
+By design:
 
-- `query-one-result-per-statement`: `RETURN [3]` comes back as the single row
-  `3`; rows cannot tell a one-element array from its element.
-- `query-record-key-types-are-distinct`, `transaction-isolates-writes-until-commit`:
-  record ids are SurrealQL text (`person:1` and `person:⟨1⟩` stay distinct, but
-  are not typed). Isolation itself is not what fails.
-- `query-variables-do-not-leak-into-the-session`: NONE and NULL are both `nil`
-  in a row (the variable does not leak).
-- `query-sized-numbers-widen-over-plain-cbor` (4.0 only): a `u64` above
-  `MaxInt64` is its decimal text, not a decimal value.
+- `query-sized-numbers-widen-over-plain-cbor` (4.0 only): the scenario expects
+  a plain-cbor client, which gets sized numbers widened (`5u8` as `5`, a `u64`
+  above `MaxInt64` as a decimal). The SDK negotiates cbor.2 with SurrealDB 4,
+  so the driver gets, and reports, the exact kinds (`{"$u8": 5}`,
+  `{"$u64": "18446744073709551615"}`).
 - `signin-root-returns-a-token`: the driver signs in inside `gorm.Open` and
   does not expose the token.
 

@@ -201,10 +201,9 @@ func flattenFloats(v any) any {
 	return v
 }
 
-// encodeTyped turns a value the driver returned into typed JSON. Rows from
-// db.Raw(...).Rows() hold database/sql values (int64, float64, string,
-// time.Time, []byte with JSON for nested values); live notifications hold the
-// decoded record.
+// encodeTyped turns a value the driver returned into typed JSON: the typed
+// statement results of surrealdb.Query (SDK types: models.RecordID,
+// models.CustomDateTime, models.None, ...) and live notification records.
 func encodeTyped(v any) any {
 	switch x := v.(type) {
 	case nil:
@@ -213,26 +212,34 @@ func encodeTyped(v any) any {
 		return x
 	case int:
 		return encodeInt(int64(x))
+	// SurrealDB 4 sized numbers (cbor.2), which the SDK decodes to these types.
 	case int8:
-		return encodeInt(int64(x))
+		return encodeSized("$i8", int64(x))
 	case int16:
-		return encodeInt(int64(x))
+		return encodeSized("$i16", int64(x))
 	case int32:
-		return encodeInt(int64(x))
+		return encodeSized("$i32", int64(x))
+	case uint8:
+		return encodeSized("$u8", int64(x))
+	case uint16:
+		return encodeSized("$u16", int64(x))
+	case uint32:
+		return encodeSized("$u32", int64(x))
+	case u64:
+		if x > 1<<53 {
+			return map[string]any{"$u64": strconv.FormatUint(uint64(x), 10)}
+		}
+		return map[string]any{"$u64": uint64(x)}
+	case float32:
+		return map[string]any{"$f32": encodeFloat(float64(x)).(map[string]any)["$float"]}
+	case models.Float16:
+		return map[string]any{"$f16": encodeFloat(x.Float64()).(map[string]any)["$float"]}
 	case int64:
 		return encodeInt(x)
 	case uint:
 		return encodeUint(uint64(x))
-	case uint8:
-		return encodeUint(uint64(x))
-	case uint16:
-		return encodeUint(uint64(x))
-	case uint32:
-		return encodeUint(uint64(x))
 	case uint64:
 		return encodeUint(x)
-	case float32:
-		return encodeFloat(float64(x))
 	case float64:
 		return encodeFloat(x)
 	case json.Number:
@@ -244,14 +251,6 @@ func encodeTyped(v any) any {
 	case time.Time:
 		return map[string]any{"$datetime": formatTime(x)}
 	case []byte:
-		// Nested values (objects, arrays, records...) reach database/sql as
-		// JSON text; anything else is bytes.
-		dec := json.NewDecoder(bytes.NewReader(x))
-		dec.UseNumber()
-		var j any
-		if err := dec.Decode(&j); err == nil && !dec.More() {
-			return encodeTyped(j)
-		}
 		return map[string]any{"$bytes": hex.EncodeToString(x)}
 	case []any:
 		out := make([]any, len(x))
@@ -265,7 +264,7 @@ func encodeTyped(v any) any {
 			out[k] = encodeTyped(e)
 		}
 		return out
-	// SDK values inside live notification records.
+	// SDK values.
 	case models.RecordID:
 		return map[string]any{"$record": map[string]any{"table": x.Table, "key": encodeTyped(x.ID)}}
 	case *models.RecordID:
@@ -293,6 +292,12 @@ func encodeTyped(v any) any {
 		return map[string]any{"$none": nil}
 	case models.DecimalString:
 		return map[string]any{"$decimal": string(x)}
+	case models.CustomDuration:
+		return encodeDuration(x.Duration)
+	case time.Duration:
+		return encodeDuration(x)
+	case models.File:
+		return map[string]any{"$file": map[string]any{"bucket": x.Bucket, "key": x.Key}}
 	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
@@ -353,57 +358,39 @@ func formatTime(t time.Time) string {
 	return t.Format("2006-01-02T15:04:05.000000000Z")
 }
 
-// splitStatements splits SurrealQL text on the top-level semicolons, outside
-// strings, identifiers, comments and brackets.
-func splitStatements(sql string) []string {
-	var out []string
-	depth := 0
-	start := 0
-	flush := func(end int) {
-		if s := strings.TrimSpace(sql[start:end]); s != "" {
-			out = append(out, s)
+func encodeDuration(d time.Duration) any {
+	return map[string]any{"$duration": []any{int64(d / time.Second), int64(d % time.Second)}}
+}
+
+func encodeSized(kind string, i int64) any {
+	return map[string]any{kind: i}
+}
+
+// u64 is a SurrealDB u64 in a query result. surrealdb.Query gives plain ints
+// as int64, so a uint64 there is a u64 (cbor.2); in live notification records
+// a uint64 is a plain int.
+type u64 uint64
+
+// markU64 marks the uint64 values of a surrealdb.Query result as u64.
+func markU64(v any) any {
+	switch x := v.(type) {
+	case uint64:
+		return u64(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = markU64(e)
 		}
-	}
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
-		switch {
-		case c == '\'' || c == '"' || c == '`':
-			j := i + 1
-			for j < len(sql) && sql[j] != c {
-				if sql[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			i = j
-		case strings.HasPrefix(sql[i:], "⟨"):
-			if k := strings.Index(sql[i:], "⟩"); k >= 0 {
-				i += k + len("⟩") - 1
-			}
-		case c == '-' && strings.HasPrefix(sql[i:], "--"), c == '#',
-			c == '/' && strings.HasPrefix(sql[i:], "//"):
-			if k := strings.IndexByte(sql[i:], '\n'); k >= 0 {
-				i += k
-			} else {
-				i = len(sql)
-			}
-		case c == '/' && strings.HasPrefix(sql[i:], "/*"):
-			if k := strings.Index(sql[i+2:], "*/"); k >= 0 {
-				i += k + 3
-			} else {
-				i = len(sql)
-			}
-		case c == '(' || c == '[' || c == '{':
-			depth++
-		case c == ')' || c == ']' || c == '}':
-			depth--
-		case c == ';' && depth == 0:
-			flush(i)
-			start = i + 1
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = markU64(e)
 		}
+		return out
+	case models.RecordID:
+		x.ID = markU64(x.ID)
+		return x
 	}
-	if start < len(sql) {
-		flush(len(sql))
-	}
-	return out
+	return v
 }
