@@ -239,7 +239,11 @@ func (c *sdConn) QueryContext(ctx context.Context, query string, args []driver.N
 	}
 	// users:5 → 5 for tables keyed by a plain value (autoincrement.go), so
 	// the id scans into a uint / string field.
-	return newRowsFor(query, c.dialector.unwrapRecordKeys(res.Result, keyUnknown)), nil
+	result := c.dialector.unwrapRecordKeys(res.Result, keyUnknown)
+	if plan, ok := ctx.Value(rawJoinRowsCtxKey{}).(*joinPlan); ok {
+		return segmentRows(plan, result), nil // raw SQL join (raw_join.go)
+	}
+	return newRowsFor(query, result), nil
 }
 
 func (c *sdConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
@@ -273,6 +277,7 @@ type sdRows struct {
 	columns []string
 	rows    []interface{}
 	idx     int
+	flat    bool // rows are positional value lists (segmentRows)
 }
 
 // newRows normalizes a SurrealDB result (usually []interface{} of maps, but also
@@ -320,6 +325,10 @@ func (r *sdRows) Next(dest []driver.Value) error {
 	row := r.rows[r.idx]
 	r.idx++
 
+	if r.flat {
+		r.nextFlat(row, dest)
+		return nil
+	}
 	if m, ok := row.(map[string]interface{}); ok {
 		for i, col := range r.columns {
 			if i >= len(dest) {

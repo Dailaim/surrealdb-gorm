@@ -151,6 +151,9 @@ Two kinds of models coexist (`autoincrement.go`):
     (columns by position for repeated names, association fields by schema).
     DryRun keeps GORM's JOIN SQL. On 3.3 a *function* FROM source loses
     ORDER BY + LIMIT, so the joined rows are wrapped in `(SELECT * FROM …)`.
+    Raw `SELECT … FROM t [a] JOIN … ON …` (Raw/Scan/Find/Rows) takes the same
+    path via `translateRawJoins` (`raw_join.go`); the bridge returns its rows
+    with repeated columns (`segmentRows`); other shapes → `ErrUnsupportedSQL`.
 - A Go `string` field that GORM types as int (a FK following an integer PK)
   is defined as `string` by `DataTypeOf`.
 
