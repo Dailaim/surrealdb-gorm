@@ -412,6 +412,15 @@ func createRecords(db *gorm.DB, d *Dialector) {
 	// An integer auto-increment primary key (gorm.Model): rows without an id
 	// get one from the table's sequence (autoincrement.go).
 	autoInc := autoIncrementField(stmt.Schema)
+	// seqKey is the column that gets the sequence's integer: the model's
+	// auto-increment key, or `id` for a map created into a table known to be
+	// integer-keyed (Table("users").Create(map)), as an SQL table would.
+	seqKey := ""
+	if autoInc != nil {
+		seqKey = autoInc.DBName
+	} else if isMap && stmt.Schema == nil && d.tableKeyKind(stmt.Table) == keyInteger {
+		seqKey = "id"
+	}
 	ids := make([]*sdkModels.RecordID, len(rows))
 	need := make([]bool, len(rows))
 	keyed, allocate := false, false
@@ -434,9 +443,9 @@ func createRecords(db *gorm.DB, d *Dialector) {
 			}
 		}
 		if id == nil {
-			if autoInc != nil {
+			if seqKey != "" {
 				need[i], allocate = true, true
-				delete(row, autoInc.DBName)
+				delete(row, seqKey)
 				delete(row, "id")
 			}
 			continue
@@ -458,7 +467,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 				rows[i]["id"] = id
 			}
 		}
-		recs, newIDs, err := insertWithSequence(db, d, stmt.Table, autoInc.DBName, rows, need, onConflict, hasConflict, stmt.Schema)
+		recs, newIDs, err := insertWithSequence(db, d, stmt.Table, seqKey, rows, need, onConflict, hasConflict, stmt.Schema)
 		if err != nil {
 			db.AddError(err)
 			return
@@ -471,7 +480,7 @@ func createRecords(db *gorm.DB, d *Dialector) {
 				continue
 			}
 			ids[i] = &sdkModels.RecordID{Table: stmt.Table, ID: newIDs[i]}
-			if !autoInc.Readable {
+			if autoInc == nil || !autoInc.Readable {
 				continue // `gorm:"->:false"`: the id is not read back
 			}
 			if i < len(elems) {
@@ -696,13 +705,15 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{},
 	if rv.Kind() != reflect.Struct || !rv.CanAddr() || record == nil {
 		return
 	}
-	b, err := json.Marshal(record)
-	if err != nil {
-		return
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(b, &m); err != nil {
-		return
+	m, ok := record.(map[string]interface{})
+	if !ok {
+		b, err := json.Marshal(record)
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(b, &m); err != nil {
+			return
+		}
 	}
 	for _, field := range stmt.Schema.Fields {
 		if field.DBName == "" || field.Serializer != nil || !field.Readable {
@@ -712,7 +723,7 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{},
 			continue
 		}
 		raw, ok := m[field.DBName]
-		if !ok || string(raw) == "null" {
+		if !ok || isNilValue(raw) {
 			continue
 		}
 		fv := field.ReflectValueOf(stmt.Context, rv)
@@ -722,6 +733,11 @@ func writeBackRecord(stmt *gorm.Statement, rv reflect.Value, record interface{},
 		if onlyZero && !fv.IsZero() {
 			continue // the caller's value stays (GORM returns only db-generated values)
 		}
-		_ = json.Unmarshal(raw, fv.Addr().Interface())
+		// Decoded like a query result (sql.Scanner fields get the stored
+		// driver value), into a fresh value: a Scanner may append.
+		nv := reflect.New(fv.Type())
+		if assignResult(nv.Interface(), raw) == nil {
+			fv.Set(nv.Elem())
+		}
 	}
 }

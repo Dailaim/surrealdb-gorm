@@ -690,6 +690,7 @@ connection.go       Auto-reconnecting WebSocket connection (rews)
 dialector.go        Dialector, DataTypeOf, edge table registry
 driver.go           ConnPool, ExecContext, BeginTx, SQL rewrites
 executor.go         Query execution, tx routing, logging, parameter serialization
+result_scan.go      Result decoding through gorm.Scan (Scanner, serializer, maps, NULL)
 errors.go           Typed *surrealdb.Error + sentinels (errors.Is)
 sqldriver.go        database/sql/driver layer → real *sql.Rows
 callback_create.go  GORM CREATE → SurrealDB Create/InsertRelation/Relate

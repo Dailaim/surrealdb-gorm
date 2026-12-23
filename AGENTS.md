@@ -441,6 +441,7 @@ m.SetTableSchemaFull("users")
 | `driver.go` | `Conn`/`Result`, `ExecContext`, `BeginTx`, `rewriteExecSQL`, `extractRecordID` |
 | `errors.go` | Typed `*surrealdb.Error` (`errors.As`), sentinels for `errors.Is` (`ErrUniqueViolation`, ...), `classifyError`, `wrapError` |
 | `executor.go` | Query execution, tx routing (`execTxQuery`/`txFromStatement`), logger tracing, `ToSDKValue` |
+| `result_scan.go` | Result decoding: a `gorm.Rows` over the SDK values fed to `gorm.Scan` (as for SQL rows); `assignResult` is the one value → destination conversion (Scanner, serializer, map, NULL/NONE reset) |
 | `sqldriver.go` | `database/sql/driver` layer → real `*sql.Rows` for `db.Raw().Rows()`; the `*sql.DB` of `db.DB()` (`Close` closes the connection) |
 | `sql_rewrite.go` / `in_lists.go` | Text-level SQL → SurrealQL rewrites applied to every statement (`NOT` → `!(…)`, `LIKE` → `string::matches`, aggregates, `GROUP ALL`, `IS NULL` also NONE, `IN (…)` lists/subqueries); `rewriteSQLText` is the statement-independent set |
 | `explain.go` | `Dialector.Explain` (`$pN` → SurrealQL literals, for `ToSQL`/logs), DryRun Create SQL |
