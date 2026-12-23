@@ -321,7 +321,10 @@ Two supported ways; there is no third (do not send `BEGIN`/`COMMIT` through
 - `db.Transaction(func(tx *gorm.DB) error { ... })` — native interactive
   transaction on the WebSocket (`Dialector.BeginTx`, SurrealDB v3+). GORM calls
   on `tx` and `Relate(tx, ...)` run inside it (read-your-own-writes); a commit
-  conflict is `ErrTransactionConflict` and is safe to retry.
+  conflict is `ErrTransactionConflict` and is safe to retry. Nested
+  `tx.Transaction` / `SavePoint` / `RollbackTo` are emulated (`savepoint.go`:
+  whole-database snapshot per savepoint, diff written back on RollbackTo, a
+  failed restore aborts the tx); bounded by `Dialector.SavePointMaxRecords`.
 - `surrealdb.Transaction(db, func(tx *surrealdb.Tx) error { tx.Exec(q, params); return tx.Err() })`
   — collects raw SurrealQL and sends one `BEGIN TRANSACTION; ...; COMMIT TRANSACTION;`
   query; `$name` params are namespaced per statement.

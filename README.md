@@ -410,6 +410,14 @@ err := db.Transaction(func(tx *gorm.DB) error {
 })
 ```
 
+Nested `tx.Transaction(...)` and `tx.SavePoint`/`tx.RollbackTo` work: SurrealDB has
+no savepoints, so the driver snapshots the database inside the transaction and
+`RollbackTo` writes the difference back (a failed restore cancels the whole
+transaction). Each savepoint reads the whole database, bounded by
+`Dialector.SavePointMaxRecords` (default 10000, `ErrSavePointTooLarge`); for large
+databases use `gorm.Session{DisableNestedTransaction: true}`. Schema changes are not
+rolled back, and `VALUE`-clause fields/events see the restore writes.
+
 ### Raw SurrealQL transactions
 
 ```go
@@ -718,7 +726,7 @@ llms.txt            Compact usage guide for AI coding assistants
 - **Single connection (no pool)**: requests are serialized over one mutex-guarded WebSocket. Correct and concurrency-safe (transactions are UUID-tagged), but not a throughput pool.
 - **Preload cardinality**: SurrealDB `FETCH` returns only the first related record for 1:N edges. Use raw `SELECT ... FETCH` for bulk graph traversal.
 - **Interactive transactions** require SurrealDB v3+ (WebSocket only).
-- **`PrepareStmt`** is accepted but caches nothing (SurrealDB has no prepared statements). `db.DB()` returns a `*sql.DB` whose `Close` closes the connection; its pool settings open no extra connections.
+- **`PrepareStmt`** caches statement *text* in GORM's cache (SurrealDB has no server-side prepared statements); single-record CREATE, bulk INSERT and RELATE are SDK calls and bypass it. `db.DB()` returns a `*sql.DB` whose `Close` closes the connection; its pool settings open no extra connections.
 - **Reconnection** recovers transient drops (server stays up, token valid); a full server restart that wipes state / regenerates signing keys is not recoverable.
 - **`set<T>`** is not auto-coerced from arrays on write. The **`file`** type (via `types.File`) is stable on 4.x; 3.x needs `--allow-experimental files`.
 - **No implicit order**: without `ORDER BY`, SurrealDB returns rows in no particular order, so `Find`/`Take` with `Limit` return an arbitrary subset. Use `Order(...)`; `First`/`Last` order by id.

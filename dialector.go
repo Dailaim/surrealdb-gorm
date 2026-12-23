@@ -28,10 +28,17 @@ type Dialector struct {
 	// 0 uses the default (5s), a positive value tunes the check interval, and a
 	// negative value disables reconnection (plain connection).
 	ReconnectInterval time.Duration
-	sqlDB             *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
-	edgeTables        sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
-	openTxs           sync.Map // set of *surrealdb.Transaction begun by BeginTx and not yet finished
-	keyTables         sync.Map // map[string]keyKind — how each table seen through a model is keyed (autoincrement.go)
+	// SavePointMaxRecords bounds the emulated savepoints used by nested
+	// db.Transaction calls and tx.SavePoint/RollbackTo (savepoint.go): each
+	// savepoint snapshots the whole database, and SavePoint fails with
+	// ErrSavePointTooLarge when it holds more records than this. 0 uses
+	// DefaultSavePointMaxRecords; a negative value disables savepoints
+	// (ErrSavePointsDisabled).
+	SavePointMaxRecords int
+	sqlDB               *sql.DB  // backs QueryContext/QueryRowContext with real *sql.Rows
+	edgeTables          sync.Map // map[string]string — canonical edge table names; key = any alias, value = canonical name
+	openTxs             sync.Map // set of *surrealdb.Transaction begun by BeginTx and not yet finished
+	keyTables           sync.Map // map[string]keyKind — how each table seen through a model is keyed (autoincrement.go)
 }
 
 // cancelOpenTxs rolls back every interactive transaction still open on the
@@ -468,13 +475,17 @@ func (dialector *Dialector) GetDBConn() (*sql.DB, error) {
 
 // PrepareContext prepares query on the driver's *sql.DB. SurrealDB has no
 // server-side prepared statements: the statement keeps the query text and
-// runs it on each execution. It backs gorm's PrepareStmt mode, which the
-// driver accepts but does not need (see unwrapPreparedStmt).
+// runs it on each execution. It backs gorm's PrepareStmt mode (see
+// prepared_stmt.go).
 func (dialector *Dialector) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	if dialector.sqlDB == nil {
 		return nil, errors.New("surrealdb: connection not initialized")
 	}
-	return dialector.sqlDB.PrepareContext(ctx, query)
+	stmt, err := dialector.sqlDB.PrepareContext(ctx, query)
+	if err == nil {
+		rememberStmtQuery(stmt, query)
+	}
+	return stmt, err
 }
 
 // QueryContext returns real *sql.Rows by delegating to the internal *sql.DB,

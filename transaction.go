@@ -50,6 +50,13 @@ type surrealTx struct {
 	ctx       context.Context
 	sdkTx     *surrealdb.Transaction
 	state     *txState
+
+	spMu       sync.Mutex
+	savepoints []savepoint // emulated savepoints, oldest first (savepoint.go)
+	failed     error       // set by abort: the transaction was cancelled by the driver
+
+	stmtMu sync.Mutex
+	stmts  []*sql.Stmt // statements rebound to this transaction by StmtContext
 }
 
 // txState is the part of a transaction shared with its context watcher and
@@ -132,10 +139,50 @@ func (t *surrealTx) errDone() error {
 
 // usable returns errDone when the transaction can no longer run statements.
 func (t *surrealTx) usable() error {
+	if err := t.abortErr(); err != nil {
+		return err
+	}
 	if t.sdkTx.IsClosed() || t.ctx.Err() != nil {
 		return t.errDone()
 	}
 	return nil
+}
+
+// abort cancels the transaction on the server because the driver could not
+// keep its guarantees (a failed RollbackTo): every later statement and Commit
+// fail with err.
+func (t *surrealTx) abort(err error) {
+	t.stmtMu.Lock()
+	if t.failed == nil {
+		t.failed = err
+	}
+	t.stmtMu.Unlock()
+	t.state.cancel()
+}
+
+// abortErr returns the error the transaction was aborted with, if any.
+func (t *surrealTx) abortErr() error {
+	t.stmtMu.Lock()
+	defer t.stmtMu.Unlock()
+	if t.failed == nil {
+		return nil
+	}
+	return fmt.Errorf("surrealdb: %w: %w", sql.ErrTxDone, t.failed)
+}
+
+// release drops what the transaction keeps on the client once it finished:
+// savepoint snapshots and rebound statements.
+func (t *surrealTx) release() {
+	t.spMu.Lock()
+	t.savepoints = nil
+	t.spMu.Unlock()
+	t.stmtMu.Lock()
+	stmts := t.stmts
+	t.stmts = nil
+	t.stmtMu.Unlock()
+	for _, s := range stmts {
+		_ = s.Close()
+	}
 }
 
 // SDKTx returns the underlying *surrealdb.Transaction so that callbacks
@@ -234,18 +281,39 @@ func (t *surrealTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt
 	if err := t.usable(); err != nil {
 		return nil, err
 	}
+	return t.prepare(ctx, query)
+}
+
+func (t *surrealTx) prepare(ctx context.Context, query string) (*sql.Stmt, error) {
 	if t.dialector == nil || t.dialector.sqlDB == nil {
 		return nil, errors.New("surrealdb: connection not initialized")
 	}
-	return t.dialector.sqlDB.PrepareContext(withSDKTx(ctx, t.sdkTx), query)
+	stmt, err := t.dialector.sqlDB.PrepareContext(withSDKTx(ctx, t.sdkTx), query)
+	if err == nil {
+		rememberStmtQuery(stmt, query)
+	}
+	return stmt, err
 }
 
 // StmtContext implements gorm.Tx, which gorm's PrepareStmt mode requires of a
-// transaction. stmt is returned unchanged. GORM operations inside the
-// transaction never run through cached statements: the driver's callbacks
-// unwrap PrepareStmt's connection and run on the transaction directly (see
-// unwrapPreparedStmt in register.go).
-func (t *surrealTx) StmtContext(_ context.Context, stmt *sql.Stmt) *sql.Stmt { return stmt }
+// transaction: like *sql.Tx.StmtContext it returns stmt bound to this
+// transaction (a statement cached by gorm may have been prepared outside it,
+// or in an earlier transaction). The returned statement is closed when the
+// transaction ends.
+func (t *surrealTx) StmtContext(ctx context.Context, stmt *sql.Stmt) *sql.Stmt {
+	query, ok := stmtQuery(stmt)
+	if !ok {
+		return stmt
+	}
+	bound, err := t.prepare(ctx, query)
+	if err != nil {
+		return stmt
+	}
+	t.stmtMu.Lock()
+	t.stmts = append(t.stmts, bound)
+	t.stmtMu.Unlock()
+	return bound
+}
 
 // — gorm.TxCommitter interface —
 
@@ -254,6 +322,10 @@ func (t *surrealTx) StmtContext(_ context.Context, stmt *sql.Stmt) *sql.Stmt { r
 // the transaction already finished (committed, rolled back, or its context
 // ended).
 func (t *surrealTx) Commit() error {
+	defer t.release()
+	if err := t.abortErr(); err != nil {
+		return err
+	}
 	if t.sdkTx.IsClosed() {
 		return t.errDone()
 	}
@@ -271,6 +343,10 @@ func (t *surrealTx) Commit() error {
 // fails with an error wrapping sql.ErrTxDone when the transaction already
 // finished (e.g. Rollback after Commit).
 func (t *surrealTx) Rollback() error {
+	defer t.release()
+	if t.abortErr() != nil {
+		return nil // already cancelled by the driver (see abort)
+	}
 	if t.sdkTx.IsClosed() {
 		return t.errDone()
 	}
