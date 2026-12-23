@@ -154,6 +154,9 @@ case errors.Is(err, surrealdb.ErrTransactionConflict):
 | `surrealdb.ErrParse` | invalid SurrealQL | `Parse error: ...` |
 | `surrealdb.ErrPermission` | user lacks the role for the statement | `IAM error: Not enough permissions ...` |
 | `surrealdb.ErrTransactionConflict` | concurrent transaction won; safe to retry | `Transaction conflict: ... can be retried` |
+| `surrealdb.ErrThrown` | a SurrealQL `THROW` ran (statement, `DEFINE FUNCTION` or `DEFINE EVENT`); the thrown text is in `err.Error()` | `An error occurred: ...` |
+| `surrealdb.ErrQueryTimeout` | the statement ran past its `TIMEOUT` (a `context` deadline is `context.DeadlineExceeded`) | `... because it exceeded the timeout: 50ms` |
+| `surrealdb.ErrTableNotFound` | read from a table that was never defined (SurrealDB 3+ errors instead of returning no rows) | `The table 'x' does not exist` |
 | `gorm.ErrRecordNotFound` | `First`/`Take`/`Last` found no row | — |
 
 Table `PERMISSIONS` clauses never raise `ErrPermission`: SurrealDB silently filters the records instead.

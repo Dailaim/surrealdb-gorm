@@ -566,10 +566,16 @@ against the message so it still maps to `ErrUniqueViolation`):
 | `ErrParse` | `Parse error: ...` (kind `Validation`, no details) |
 | `ErrPermission` | `IAM error: Not enough permissions to perform this action`; kind `NotAllowed` |
 | `ErrTransactionConflict` | kind `Query` + detail `TransactionConflict` (raised by `Commit`); `Transaction conflict` |
+| `ErrThrown` | kind `Thrown`; `An error occurred: ...` (also wrapped as `Error while processing event e: ...`) |
+| `ErrQueryTimeout` | kind `Query` + detail `TimedOut`; `... because it exceeded the timeout` |
+| `ErrTableNotFound` | kind `NotFound` + detail `Table`; `The table 'x' does not exist` |
 
-Not found stays `gorm.ErrRecordNotFound` (only `First`/`Take`/`Last`). Table
-`PERMISSIONS` and VIEWER `CREATE` fail silently (empty result), not with an
-error. `The table 'x' does not exist` and `THROW` are unclassified. Tests:
+The last three (`classifyLate`) are tried only when none of the first six
+match, so adding them changed no existing classification. Statement errors
+carry only a message: surrealdb.go v2.0.1's `QueryError` drops the `kind` and
+`details` the server sends with each failed statement (v3.3+). Not found stays
+`gorm.ErrRecordNotFound` (only `First`/`Take`/`Last`). Table `PERMISSIONS` and
+VIEWER `CREATE` fail silently (empty result), not with an error. Tests:
 `errors_test.go` (unit), `test/errors_test.go` (integration).
 
 ---

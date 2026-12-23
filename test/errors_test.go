@@ -3,6 +3,7 @@ package surrealdb_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	sdk "github.com/surrealdb/surrealdb.go/v2"
@@ -23,6 +24,9 @@ var allSentinels = []error{
 	surrealdb.ErrParse,
 	surrealdb.ErrPermission,
 	surrealdb.ErrTransactionConflict,
+	surrealdb.ErrThrown,
+	surrealdb.ErrQueryTimeout,
+	surrealdb.ErrTableNotFound,
 }
 
 // assertSentinel checks that err matches want, no other sentinel, and is still
@@ -190,6 +194,66 @@ func TestErrTransactionConflict(t *testing.T) {
 		t.Fatalf("tx1 commit: %v", err)
 	}
 	assertSentinel(t, tx2.Commit().Error, surrealdb.ErrTransactionConflict)
+}
+
+type ErrThrownRow struct {
+	models.BaseModel
+	N int `json:"n"`
+}
+
+func TestErrThrown(t *testing.T) {
+	db := quietDB(t)
+	assertSentinel(t, db.Exec("THROW 'custom user error'").Error, surrealdb.ErrThrown)
+	var out []map[string]any
+	assertSentinel(t, db.Raw("THROW 'in raw'").Scan(&out).Error, surrealdb.ErrThrown)
+	if err := db.Exec("DEFINE FUNCTION OVERWRITE fn::err_thrown() { THROW 'in fn'; }").Error; err != nil {
+		t.Fatalf("define function: %v", err)
+	}
+	t.Cleanup(func() { db.Exec("REMOVE FUNCTION IF EXISTS fn::err_thrown") })
+	assertSentinel(t, db.Exec("RETURN fn::err_thrown()").Error, surrealdb.ErrThrown)
+
+	// A business rule in a DEFINE EVENT, hit by GORM's Create.
+	db.Exec("REMOVE TABLE IF EXISTS err_thrown_rows")
+	if err := db.AutoMigrate(&ErrThrownRow{}); err != nil {
+		t.Fatalf("AutoMigrate: %v", err)
+	}
+	t.Cleanup(func() { db.Exec("REMOVE TABLE IF EXISTS err_thrown_rows") })
+	if err := db.Exec("DEFINE EVENT OVERWRITE no_negative ON err_thrown_rows WHEN $after.n < 0 THEN { THROW 'n must not be negative' }").Error; err != nil {
+		t.Fatalf("define event: %v", err)
+	}
+	err := db.Create(&ErrThrownRow{N: -1}).Error
+	assertSentinel(t, err, surrealdb.ErrThrown)
+	if !strings.Contains(err.Error(), "n must not be negative") {
+		t.Errorf("the thrown text is not in Error(): %v", err)
+	}
+}
+
+func TestErrQueryTimeout(t *testing.T) {
+	db := quietDB(t)
+	assertSentinel(t, db.Exec("SELECT * FROM sleep(2s) TIMEOUT 50ms").Error, surrealdb.ErrQueryTimeout)
+	var out []map[string]any
+	assertSentinel(t, db.Raw("SELECT * FROM sleep(2s) TIMEOUT 50ms").Scan(&out).Error, surrealdb.ErrQueryTimeout)
+}
+
+type ErrNeverMigrated struct {
+	models.BaseModel
+	N int `json:"n"`
+}
+
+func TestErrTableNotFound(t *testing.T) {
+	db := quietDB(t)
+	db.Exec("REMOVE TABLE IF EXISTS err_never_migrateds")
+	var rows []ErrNeverMigrated
+	err := db.Find(&rows).Error
+	if err == nil {
+		t.Skip("this server returns no rows for an undefined table")
+	}
+	assertSentinel(t, err, surrealdb.ErrTableNotFound)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Error("an undefined table matched gorm.ErrRecordNotFound")
+	}
+	var out []map[string]any
+	assertSentinel(t, db.Raw("SELECT * FROM err_never_migrateds").Scan(&out).Error, surrealdb.ErrTableNotFound)
 }
 
 func TestErrRecordNotFoundIsGORMs(t *testing.T) {

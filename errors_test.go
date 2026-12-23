@@ -26,8 +26,17 @@ func TestClassifyErrorMessages(t *testing.T) {
 		{"parse", "Parse error: Unexpected token `an identifier`, expected Eof\n --> [1:14]", ErrParse},
 		{"iam", "IAM error: Not enough permissions to perform this action", ErrPermission},
 		{"tx conflict", "There was a problem with the key-value store: Transaction conflict: Write conflict, retry the transaction. This transaction can be retried", ErrTransactionConflict},
-		{"throw", "An error occurred: boom", nil},
-		{"missing table", "The table 'nonexistent_tbl' does not exist", nil},
+		// Messages below verified on SurrealDB 3.3.5, 4.0.2 and 4.1.4.
+		{"throw", "An error occurred: boom", ErrThrown},
+		{"throw object", "An error occurred: { a: 1 }", ErrThrown},
+		{"throw in event", "Error while processing event e: An error occurred: event says no", ErrThrown},
+		{"timeout", "The query was not executed because it exceeded the timeout: 50ms", ErrQueryTimeout},
+		{"missing table", "The table 'nonexistent_tbl' does not exist", ErrTableNotFound},
+		{"missing function", "Function 'fn::nope' not found: The function 'fn::nope' does not exist", nil},
+		{"table already exists", "The table 'strict' already exists", nil},
+		// A THROW quoting another class keeps that class (it was matched
+		// before ErrThrown existed): the first six classes win.
+		{"throw quoting record exists", "An error occurred: Database record `x:1` already exists", ErrRecordExists},
 		{"empty", "", nil},
 	}
 	for _, tc := range cases {
@@ -64,6 +73,15 @@ func TestClassifyErrorServerKinds(t *testing.T) {
 		{"not allowed", &sdk.ServerError{Code: -32002, Kind: sdk.KindNotAllowed, Message: "There was a problem with authentication",
 			Details: map[string]any{"kind": "Auth", "details": map[string]any{"kind": "InvalidAuth"}}}, ErrPermission},
 		{"other validation", &sdk.ServerError{Kind: sdk.KindValidation, Message: "Invalid params"}, nil},
+		{"thrown", &sdk.ServerError{Kind: sdk.KindThrown, Message: "An error occurred: no"}, ErrThrown},
+		{"timed out", &sdk.ServerError{Kind: sdk.KindQuery, Message: "x",
+			Details: map[string]any{"kind": "TimedOut", "details": map[string]any{"duration": "50ms"}}}, ErrQueryTimeout},
+		{"table not found", &sdk.ServerError{Kind: sdk.KindNotFound, Message: "x",
+			Details: map[string]any{"kind": "Table", "details": map[string]any{"name": "t"}}}, ErrTableNotFound},
+		{"other not found", &sdk.ServerError{Kind: sdk.KindNotFound, Message: "x",
+			Details: map[string]any{"kind": "Namespace"}}, nil},
+		// The first six classes win over the later ones.
+		{"thrown parse text", &sdk.ServerError{Kind: sdk.KindThrown, Message: "An error occurred: Parse error: x"}, ErrParse},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,7 +99,8 @@ func TestErrorIs(t *testing.T) {
 	if !errors.Is(err, ErrUniqueViolation) {
 		t.Fatalf("errors.Is(err, ErrUniqueViolation) = false for %v", err)
 	}
-	for _, other := range []error{ErrRecordExists, ErrSchemaViolation, ErrParse, ErrPermission, ErrTransactionConflict} {
+	for _, other := range []error{ErrRecordExists, ErrSchemaViolation, ErrParse, ErrPermission, ErrTransactionConflict,
+		ErrThrown, ErrQueryTimeout, ErrTableNotFound} {
 		if errors.Is(err, other) {
 			t.Errorf("errors.Is(err, %v) = true, want false", other)
 		}

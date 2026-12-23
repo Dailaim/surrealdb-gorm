@@ -642,6 +642,12 @@ func toErrorInfo(err error) errorInfo {
 		return errorInfo{Kind: "Validation", Message: msg}
 	case errors.Is(err, surrealdb.ErrTransactionConflict):
 		return errorInfo{Kind: "Query", Message: msg, Details: map[string]any{"kind": "TransactionConflict"}}
+	case errors.Is(err, surrealdb.ErrThrown):
+		return errorInfo{Kind: "Thrown", Message: msg}
+	case errors.Is(err, surrealdb.ErrQueryTimeout):
+		return errorInfo{Kind: "Query", Message: msg, Details: map[string]any{"kind": "TimedOut"}}
+	case errors.Is(err, surrealdb.ErrTableNotFound):
+		return errorInfo{Kind: "NotFound", Message: msg, Details: map[string]any{"kind": "Table"}}
 	}
 	// Not one of the classes the driver recognises: it exposes no kind.
 	return errorInfo{Kind: "Unclassified", Message: msg}

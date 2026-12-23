@@ -120,8 +120,8 @@
 //
 // Query failures are *[Error] values. Test the kind with errors.Is and the
 // sentinels — [ErrUniqueViolation], [ErrRecordExists], [ErrSchemaViolation],
-// [ErrParse], [ErrPermission], [ErrTransactionConflict] — never by matching
-// message text. A missing row from First/Take/Last is gorm.ErrRecordNotFound.
+// [ErrParse], [ErrPermission], [ErrTransactionConflict], [ErrThrown],
+// [ErrQueryTimeout], [ErrTableNotFound] — never by matching message text. A missing row from First/Take/Last is gorm.ErrRecordNotFound.
 //
 //	if errors.Is(db.Create(&u).Error, surrealdb.ErrUniqueViolation) { ... }
 //
